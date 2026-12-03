@@ -174,7 +174,7 @@ class App {
     const def = TRACKS.find((t) => t.id === id) || TRACKS[0];
     $('loading').classList.remove('hidden'); $('loadMsg').textContent = `Building ${def.name}…`;
     await new Promise((r) => setTimeout(r, 30));
-    if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); }
+    if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); this.world.props.screens.dispose(); }
     const t0 = performance.now();
     const track = new Track(def);
     const terrain = new Terrain(track, this.shared);
@@ -536,6 +536,7 @@ class App {
     this.props?.updateTrees(this.camera.position, this.q.lod * (this.profile.treeDist || 1));
     this.grade.uniforms.uTime.value = this.time; this.grade.uniforms.uNight.value = this.sky.night;
     this.updateLensFx(dt);
+    this.props?.screens.update(dt, this.renderer, this.scene, this.camera, this.race);
     this.composer.render();
     this.adaptResolution(dt);
   }

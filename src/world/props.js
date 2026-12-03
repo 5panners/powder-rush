@@ -4,6 +4,10 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32, smoothstep, clamp } from '../util/math.js';
 import { buildDressing } from './dressing.js';
+import { Village } from './village.js';
+import { CableCar } from './cablecar.js';
+import { Balloons } from './balloons.js';
+import { Screens } from './screens.js';
 
 // Spruce foliage, painted once: a snow-laden bough (left three quarters) and a solid dark needle patch
 // (right quarter) for the trunk and the shaded core.
@@ -157,7 +161,11 @@ export class Props {
     this.nightLights = [];   // emissive materials that glow at night
     this.animated = [];
     this.treeHash = new Map();
+    // resort furniture and screens go in first so trees and rocks leave room for them
+    this.village = new Village(track, this.group);
+    this.screens = new Screens(track, this.group);
     this.buildTrees();
+    for (const [x, z, r] of this.village.colliders) { const key = this.hashKey(x, z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([x, z, r]); }
     this.buildRocks();
     this.buildMarkers();
     this.buildKickerLights();
@@ -166,7 +174,9 @@ export class Props {
     this.buildStart();
     this.buildCheckpoints();
     this.buildFinish();
-    this.buildGondola();
+    this.cableCar = new CableCar(track, this.group);
+    this.balloons = new Balloons(track, this.group);
+    this.nightLights.push({ mat: this.village.lampMat, day: 0.25, night: 7 });
     this.windU = { uTime: { value: 0 } };
     buildDressing(track, this.group, this.windU);
   }
@@ -199,6 +209,7 @@ export class Props {
       const e = Math.abs(d) - t.widthAt(s);
       if (e < 7 + rand() * 6) continue;
       if (s < -40 && e < 30) continue;
+      if (this.village.blocks(px, pz) || this.screens.keepOut.some(([a, b, r]) => (px - a) ** 2 + (pz - b) ** 2 < r * r)) continue;
       const dens = t.noise(px / 140, pz / 140) * 0.5 + 0.5 + (e < 40 ? 0.25 : 0) - smoothstep(150, 230, e) * 0.5;
       if (dens < 0.62 - t.def.trees * 0.12) continue;
       const n = t.normalAt(px, pz); if (n.y < 0.78) continue;
@@ -268,6 +279,7 @@ export class Props {
       const pt = t.pointSD(s, d); const h = t.heightAt(pt.x, pt.z); const nn = t.normalAt(pt.x, pt.z);
       if (nn.y > 0.93 && rand() < 0.7) continue;
       const size = 0.8 + Math.pow(rand(), 3) * 7;
+      if (this.village.blocks(pt.x, pt.z)) continue;
       pp.set(pt.x, h - size * (0.3 + (1 - nn.y) * 1.2), pt.z); q.setFromEuler(new THREE.Euler(rand() * 0.15, rand() * 6.28, rand() * 0.15)); sc.set(size, size, size);
       m.compose(pp, q, sc); im.setMatrixAt(c++, m);
       if (Math.abs(d) - t.widthAt(s) < 40) { const key = this.hashKey(pt.x, pt.z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([pt.x, pt.z, size * 0.8]); }
@@ -455,17 +467,46 @@ export class Props {
   chalet(p, scale = 1) {
     const t = this.track; const gy = t.heightAt(p.x, p.z);
     const g = new THREE.Group();
-    const wood = new THREE.MeshStandardMaterial({ color: 0x6b4428, roughness: 0.85 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(7, 4.2, 6), wood); body.position.y = 2.1; body.castShadow = body.receiveShadow = true; g.add(body);
-    const roofG = new THREE.CylinderGeometry(0.01, 5.2, 3, 4, 1); roofG.rotateY(Math.PI / 4); roofG.scale(1.25, 1, 1.05);
-    const roof = new THREE.Mesh(roofG, new THREE.MeshStandardMaterial({ color: 0xf2f5fa, roughness: 0.8 })); roof.position.y = 5.7; roof.castShadow = true; g.add(roof);
-    const winMat = new THREE.MeshStandardMaterial({ color: 0x332a20, emissive: 0xffa040, emissiveIntensity: 0.1 });
-    this.nightLights.push({ mat: winMat, day: 0.1, night: 3.5 });
-    for (const x of [-2, 2]) for (const z of [-3.02, 3.02]) { const w = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.1), winMat); w.position.set(x, 2.4, z); if (z < 0) w.rotation.y = Math.PI; g.add(w); }
-    const chim = new THREE.Mesh(new THREE.BoxGeometry(0.7, 2, 0.7), new THREE.MeshStandardMaterial({ color: 0x555555 })); chim.position.set(1.6, 6.3, 1); g.add(chim);
+    const M = this.chaletMats || (this.chaletMats = {
+      wood: new THREE.MeshStandardMaterial({ color: 0x7a4d2b, roughness: 0.85 }), dark: new THREE.MeshStandardMaterial({ color: 0x4a2d1a, roughness: 0.85 }),
+      stone: new THREE.MeshStandardMaterial({ color: 0x77736e, roughness: 0.95 }), snow: new THREE.MeshStandardMaterial({ color: 0xf2f5fa, roughness: 0.8 }),
+      trim: new THREE.MeshStandardMaterial({ color: 0xd9cdb4, roughness: 0.7 }), shutter: new THREE.MeshStandardMaterial({ color: 0xa8352a, roughness: 0.6 }),
+      win: new THREE.MeshStandardMaterial({ color: 0x2a3442, emissive: 0xffa040, emissiveIntensity: 0.1, roughness: 0.15, metalness: 0.5 }),
+    });
+    if (!this.winLit) { this.winLit = true; this.nightLights.push({ mat: M.win, day: 0.1, night: 3.5 }); }
+    const box = (w, h, d, x, y, z, m, rx = 0, ry = 0, rz = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); b.rotation.set(rx, ry, rz); b.castShadow = b.receiveShadow = true; g.add(b); return b; };
+    box(7.2, 1.6, 6.2, 0, 0.2, 0, M.stone);
+    box(7, 3.6, 6, 0, 2.8, 0, M.wood);
+    for (let y = 1.4; y < 4.6; y += 0.42) box(7.04, 0.035, 6.04, 0, y, 0, M.dark);          // log courses
+    for (const x of [-3.5, 3.5]) for (const z of [-3, 3]) box(0.28, 3.7, 0.28, x, 2.8, z, M.dark);
+    // gable ends and a pitched roof with a deep overhang, loaded with snow
+    const tri = new THREE.Shape(); tri.moveTo(-3.5, 0); tri.lineTo(3.5, 0); tri.lineTo(0, 2.3); tri.closePath();
+    const gable = new THREE.ExtrudeGeometry(tri, { depth: 6, bevelEnabled: false }); gable.translate(0, 0, -3);
+    const gm = new THREE.Mesh(gable, M.wood); gm.position.y = 4.6; gm.castShadow = true; g.add(gm);
+    const pitch = Math.atan2(2.3, 3.5);
+    for (const side of [-1, 1]) {
+      box(4.8, 0.2, 7.6, side * 2.05, 5.68, 0, M.dark, 0, 0, -side * pitch);
+      box(4.85, 0.34, 7.5, side * 2.1, 5.94, 0, M.snow, 0, 0, -side * pitch);
+    }
+    box(0.5, 0.34, 7.5, 0, 7.08, 0, M.snow);
+    // windows with frames and shutters, a door and a balcony on the front
+    for (const z of [-3.04, 3.04]) {
+      const out = Math.sign(z);
+      for (const [x, y] of [[-2.1, 2.1], [2.1, 2.1], [-1.2, 4.0], [1.2, 4.0]]) {
+        box(1.1, 1.0, 0.06, x, y, z, M.win);
+        box(1.3, 0.1, 0.14, x, y + 0.55, z, M.trim); box(1.3, 0.1, 0.18, x, y - 0.55, z, M.trim); box(0.06, 1.0, 0.1, x, y, z + out * 0.01, M.trim);
+        for (const s of [-1, 1]) box(0.34, 1.05, 0.08, x + s * 0.75, y, z, M.shutter);
+      }
+      box(0.8, 0.8, 0.06, 0, 5.6, z, M.win);
+    }
+    box(1.2, 2.1, 0.1, 0, 1.7, 3.05, M.dark);
+    box(5.6, 0.14, 1.1, 0, 3.15, 3.55, M.dark);
+    for (let x = -2.75; x <= 2.76; x += 0.5) box(0.09, 0.8, 0.05, x, 3.6, 4.05, M.trim);
+    box(5.7, 0.1, 0.12, 0, 4.02, 4.05, M.dark);
+    box(0.8, 2.4, 0.8, 1.7, 6.4, 1.2, M.stone); box(1, 0.18, 1, 1.7, 7.65, 1.2, M.snow);
     g.position.set(p.x, gy - 0.2, p.z); g.rotation.y = (p.th || 0) + this.rand() * 0.3; g.scale.setScalar(scale);
     this.group.add(g);
-    this.chimneys = this.chimneys || []; this.chimneys.push(new THREE.Vector3(p.x + 1.6 * scale, gy + 7.4 * scale, p.z + 1 * scale));
+    this.chimneys = this.chimneys || []; this.chimneys.push(new THREE.Vector3(p.x + 1.7 * scale, gy + 7.8 * scale, p.z + 1.2 * scale));
     return g;
   }
 
@@ -486,11 +527,17 @@ export class Props {
         m.makeTranslation(p.x, gy, p.z); crowd.setMatrixAt(c, m); crowd.setColorAt(c, col.setHex(palette[Math.floor(this.rand() * palette.length)]));
         this.crowdBase.push([p.x, gy, p.z, this.rand() * 6]); c++;
       }
-      // stand
-      const sp = t.pointSD(L + 4, side * (t.widthAt(L + 4) + 5.5)); const sy = t.heightAt(sp.x, sp.z);
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(6.5, 3.6, 68), new THREE.MeshStandardMaterial({ color: 0x3b4a63, roughness: 0.7 }));
-      stand.position.set(sp.x + Math.cos(sp.th) * side * 2, sy + 0.8, sp.z); stand.rotation.y = sp.th; stand.rotation.z = -side * 0.28; stand.castShadow = stand.receiveShadow = true;
-      this.group.add(stand);
+      // tiered stand under the crowd, following the slope, with a back rail and bunting
+      const deck = new THREE.MeshStandardMaterial({ color: 0x3b4a63, roughness: 0.7 }), seat = new THREE.MeshStandardMaterial({ color: side > 0 ? 0xc0392b : 0x1f5fd1, roughness: 0.5 });
+      for (let s = L - 30; s < L + 36; s += 4.4) {
+        for (let row = 0; row < 5; row++) {
+          const sp = t.pointSD(s + 1.4, side * (t.widthAt(s) + 3 + row * 1.4)), gy = t.heightAt(sp.x, sp.z), h = row * 0.7 + 1.2;
+          const step = new THREE.Mesh(new THREE.BoxGeometry(1.4, h, 4.5), deck); step.position.set(sp.x, gy + row * 0.7 - h / 2 + 0.02, sp.z); step.rotation.y = sp.th; step.castShadow = step.receiveShadow = true; this.group.add(step);
+          const bench = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 4.3), seat); bench.position.set(sp.x + Math.cos(sp.th) * side * 0.4, gy + row * 0.7 + 0.18, sp.z - Math.sin(sp.th) * side * 0.4); bench.rotation.y = sp.th; this.group.add(bench);
+        }
+        const bp = t.pointSD(s + 1.4, side * (t.widthAt(s) + 10)), by = t.heightAt(bp.x, bp.z);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.4, 4.5), deck); rail.position.set(bp.x, by + 3.5, bp.z); rail.rotation.y = bp.th; rail.castShadow = true; this.group.add(rail);
+      }
     }
     crowd.count = c; crowd.castShadow = true; crowd.computeBoundingSphere(); this.group.add(crowd);
     for (let i = 0; i < 8; i++) {
@@ -499,32 +546,7 @@ export class Props {
     }
   }
 
-  // gondola cable along the run with pylons and moving cabins
-  buildGondola() {
-    const t = this.track; const pts = [];
-    const side = t.def.seed % 2 ? 1 : -1;
-    for (let s = -60; s < t.L + 120; s += 180) {
-      const p = t.pointSD(s, side * (t.widthAt(s) + 45)); const gy = t.heightAt(p.x, p.z);
-      pts.push(new THREE.Vector3(p.x, gy + 22, p.z));
-      const py = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.7, 24, 8), new THREE.MeshStandardMaterial({ color: 0x8a9099, metalness: 0.6, roughness: 0.4 }));
-      py.position.set(p.x, gy + 11, p.z); py.castShadow = true; this.group.add(py);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(6, 0.4, 0.4), py.material); arm.position.set(p.x, gy + 22.5, p.z); arm.rotation.y = p.th; this.group.add(arm);
-    }
-    const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.1);
-    const cable = new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 12, 0.05, 4), new THREE.MeshBasicMaterial({ color: 0x222222 }));
-    this.group.add(cable);
-    this.gondolaCurve = curve; this.cabins = [];
-    const cabG = new THREE.BoxGeometry(2.2, 2.4, 2.2);
-    const cols = [0xd62828, 0xf77f00, 0x003049, 0xfcbf49];
-    for (let i = 0; i < 14; i++) {
-      const cab = new THREE.Group();
-      const body = new THREE.Mesh(cabG, new THREE.MeshStandardMaterial({ color: cols[i % 4], roughness: 0.4, metalness: 0.3 })); body.position.y = -2.6; body.castShadow = true;
-      const hang = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.4, 4), new THREE.MeshBasicMaterial({ color: 0x333333 })); hang.position.y = -0.7;
-      cab.add(body, hang); this.group.add(cab); this.cabins.push({ obj: cab, u: i / 14 });
-    }
-  }
-
-  setNight(n) { for (const l of this.nightLights) l.mat.emissiveIntensity = l.day + (l.night - l.day) * n; }
+  setNight(n) { for (const l of this.nightLights) l.mat.emissiveIntensity = l.day + (l.night - l.day) * n; this.balloons.setNight(n); this.screens.setNight(n); }
 
   // tree LOD: full trees near the camera, low trees beyond, nothing past the draw distance
   updateTrees(cam, scale = 1) {
@@ -543,10 +565,8 @@ export class Props {
     this.windU.uTime.value = time;
     for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
     for (const a of this.animated) if (a.type === 'flag') a.obj.rotation.y = a.base + Math.sin(time * 3 + a.ph) * 0.35;
-    if (this.cabins) for (const c of this.cabins) {
-      c.u = (c.u + (dt || 0) * 0.004) % 1; const u = Math.min(0.998, Math.max(0, c.u)); const p = this.gondolaCurve.getPointAt(u); c.obj.position.copy(p);
-      const p2 = this.gondolaCurve.getPointAt(u + 0.001); c.obj.rotation.y = Math.atan2(p2.x - p.x, p2.z - p.z);
-    }
+    this.cableCar.update(dt || 0, time);
+    this.balloons.update(dt || 0, time);
     if (this.crowd && cheer > 0) {
       const m = new THREE.Matrix4();
       this.crowdBase.forEach((b, i) => { m.makeTranslation(b[0], b[1] + Math.max(0, Math.sin(time * 9 + b[3])) * 0.35 * cheer, b[2]); this.crowd.setMatrixAt(i, m); });

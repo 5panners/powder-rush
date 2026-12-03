@@ -151,6 +151,8 @@ export class Race {
 
   onRiderEvent(r, e) {
     const app = this.app;
+    if (e.type === 'trick' && e.pts >= 300) app.props.screens.announce(`${String(r.name).toUpperCase()}  ${e.name}`);
+    if (e.type === 'crash') app.props.screens.announce(`${String(r.name).toUpperCase()}  WIPEOUT!`);
     if (e.type === 'respawn') r.st.respawned = true;
     if (!r.isLocal) {
       if (e.type === 'land' && e.air > 0.6) app.particles.burst(r.st.x, r.st.y, r.st.z, 30, 4, r.st.vx, r.st.vz);
@@ -330,6 +332,7 @@ export class Race {
       this.finishCount = Math.max(this.finishCount, m.place);
       if (this.firstFinishT === null) this.firstFinishT = this.raceTime;
       this.onFinish(e);
+      this.app.props.screens.announce(`${String(e.name).toUpperCase()} FINISHES!`);
     } else if (m.k === 'res') {
       if (this.phase !== 'done') { this.phase = 'done'; this.app.showResults(m.results, this); }
     } else if (m.k === 'trick') {
