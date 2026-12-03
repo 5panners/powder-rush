@@ -28,7 +28,7 @@ const QUALITY = {
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
 
 // Colour grade on the HDR image before tone mapping: cool shadows, warm highlights, a touch more
 // saturation, a soft vignette, and fine grain that hides banding in the sky gradients.
@@ -63,6 +63,7 @@ class App {
     this.shared = { uSunView: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uTime: { value: 0 } };
     this.sky = new SkySystem(this.scene, this.renderer, this.shared);
     this.sky.setAurora(this.profile.aurora);
+    this.sky.setShadowDistance(this.profile.shadowDist);
     this.input = new Input(); this.input.rumbleOn = true; this.input.rumbleScale = this.profile.rumble;
     this.input.onPad = (id) => this.toast(`Controller connected: ${id.split('(')[0].trim()}`);
     this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol);
@@ -193,6 +194,8 @@ class App {
     // settings
     const bind = (id, get, set) => { const el = $(id); el.value = get(); el.onchange = el.oninput = () => { set(el.value); this.saveProfile(); }; };
     bind('qualSel', () => this.profile.quality, (v) => { this.profile.quality = v; this.dynScale = 1; this.applyQuality(); });
+    bind('shadowSel', () => String(this.profile.shadowDist), (v) => { this.profile.shadowDist = +v; this.sky.setShadowDistance(+v); });
+    bind('treeSel', () => String(this.profile.treeDist), (v) => { this.profile.treeDist = +v; });
     bind('auroraSel', () => String(this.profile.aurora), (v) => { this.profile.aurora = +v; this.sky.setAurora(+v); });
     for (const k of ['master', 'music', 'sfx', 'voice']) bind('vol' + k[0].toUpperCase() + k.slice(1), () => this.profile.vol[k], (v) => { this.profile.vol[k] = +v; this.audio.vol[k] = +v; this.audio.applyVolumes(); });
     bind('unitSel', () => this.profile.units, (v) => { this.profile.units = v; this.hud.units = v; });
@@ -475,6 +478,7 @@ class App {
     this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);
     this.particles.update(dt, this.camera.position, this.weather, this.time);
     this.world?.terrain.update(this.camera.position, this.q.lod);
+    this.props?.updateTrees(this.camera.position, this.q.lod * (this.profile.treeDist || 1));
     this.grade.uniforms.uTime.value = this.time; this.grade.uniforms.uNight.value = this.sky.night;
     this.composer.render();
     this.adaptResolution(dt);

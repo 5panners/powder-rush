@@ -181,12 +181,21 @@ export class SkySystem {
     this.envRT = rt; this.scene.environment = rt.texture;
   }
 
+  // half-width of the area around the rider that gets sun shadows; wider reaches further but softens them
+  setShadowDistance(d) {
+    const sc = this.sun.shadow.camera;
+    sc.left = -d; sc.right = d; sc.top = d; sc.bottom = -d; sc.far = 400 + d * 4; sc.updateProjectionMatrix();
+    this.sun.shadow.normalBias = 0.6 * Math.max(1, d / 60);
+    this.shadowDist = d;
+  }
+
   update(dt, camera, focus) {
     this.uniforms.uTime.value += dt;
     if (this.cycle) { this.hour = (this.hour + (dt * 24) / 1200) % 24; this.apply(); }
     this.dome.position.copy(camera.position);
     const L = this.lightDir;
-    this.sun.position.set(focus.x + L.x * 250, focus.y + L.y * 250, focus.z + L.z * 250);
+    const sd = 250 + (this.shadowDist || 60) * 1.5;
+    this.sun.position.set(focus.x + L.x * sd, focus.y + L.y * sd, focus.z + L.z * sd);
     this.sun.target.position.set(focus.x, focus.y, focus.z);
     this.shared.uSunView.value.copy(L).transformDirection(camera.matrixWorldInverse);
   }

@@ -60,6 +60,55 @@ function treeGeometry(rand, hue) {
   return g;
 }
 
+// Distant spruce: four plain tiers, a tenth of the triangles.
+function treeLowGeometry(hue) {
+  const parts = [];
+  for (let i = 0; i < 4; i++) {
+    const t = i / 4, r = 2.5 * (1 - t * 0.8) + 0.2, h = 3.0 - t * 0.9, base = 1.4 + i * 2.25;
+    const g = new THREE.ConeGeometry(r, h, 6, 1, true); g.translate(0, base + h / 2, 0); parts.push(g.toNonIndexed());
+  }
+  const trunk = new THREE.CylinderGeometry(0.16, 0.3, 2.4, 5).toNonIndexed(); trunk.translate(0, 1.2, 0); parts.push(trunk);
+  let n = 0; parts.forEach((g) => (n += g.attributes.position.count));
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3); let off = 0;
+  parts.forEach((g, gi) => {
+    const p = g.attributes.position;
+    for (let k = 0; k < p.count; k++) {
+      pos.set([p.getX(k), p.getY(k), p.getZ(k)], (off + k) * 3);
+      // a little snow on the outer rim of each tier, like the full tree seen from afar
+      const rim = gi < 4 && (k % 3) !== 0 && ((k / 3) | 0) % 2 === 0 ? 0.35 : 0;
+      const c = gi === 4 ? [0.2, 0.13, 0.09] : [hue[0] + (0.9 - hue[0]) * rim, hue[1] + (0.93 - hue[1]) * rim, hue[2] + (0.98 - hue[2]) * rim];
+      col.set(c, (off + k) * 3);
+    }
+    off += p.count;
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+// Tree material that dissolves with screen-space dither by distance: the full tree hands over to the
+// low one across a band, and the low one fades in at the draw distance. No sorting, depth stays right.
+function treeFadeMaterial(u, low) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, envMapIntensity: 0.5 });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uTreeCam; varying float vTreeD;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvTreeD = distance((modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz, uTreeCam);');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uSwitch, uBand, uFar; varying float vTreeD;')
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+{
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float hi = 1.0 - smoothstep(uSwitch - uBand, uSwitch + uBand, vTreeD);
+  ${low ? 'float keep = (1.0 - hi) * (1.0 - smoothstep(uFar * 0.82, uFar, vTreeD)); if (ign < 1.0 - keep) discard;' : 'if (ign >= hi) discard;'}
+}`);
+  };
+  m.customProgramCacheKey = () => (low ? 'tree-low' : 'tree-hi');
+  return m;
+}
+
 function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
@@ -99,8 +148,10 @@ export class Props {
 
   buildTrees() {
     const t = this.track, rand = this.rand;
-    const geos = [treeGeometry(mulberry32(1), [0.05, 0.13, 0.08]), treeGeometry(mulberry32(2), [0.06, 0.15, 0.07]), treeGeometry(mulberry32(3), [0.045, 0.12, 0.09])];
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, envMapIntensity: 0.5 });
+        const hues = [[0.05, 0.13, 0.08], [0.06, 0.15, 0.07], [0.045, 0.12, 0.09]];
+    const geos = hues.map((h, i) => treeGeometry(mulberry32(i + 1), h)), lowGeos = hues.map((h) => treeLowGeometry(h));
+    this.treeU = { uTreeCam: { value: new THREE.Vector3() }, uSwitch: { value: 170 }, uBand: { value: 25 }, uFar: { value: 1100 } };
+    const mat = treeFadeMaterial(this.treeU, false), matLow = treeFadeMaterial(this.treeU, true);
     const byChunk = new Map();
     const step = 7.5 / Math.sqrt(Math.max(0.2, t.def.trees));
     const ext = t.nx * t.cell, len = t.nz * t.cell;
@@ -130,11 +181,13 @@ export class Props {
     this.treeChunks = [];
     for (const lists of byChunk.values()) lists.forEach((list, gi) => {
       if (!list.length) return;
-      const im = new THREE.InstancedMesh(geos[gi], mat, list.length);
-      list.forEach((mm, i) => im.setMatrixAt(i, mm));
-      im.castShadow = true; im.receiveShadow = true;
-      im.computeBoundingSphere();
-      this.group.add(im); this.treeChunks.push(im);
+      const hi = new THREE.InstancedMesh(geos[gi], mat, list.length), lo = new THREE.InstancedMesh(lowGeos[gi], matLow, list.length);
+      list.forEach((mm, i) => { hi.setMatrixAt(i, mm); lo.setMatrixAt(i, mm); });
+      hi.castShadow = true; hi.receiveShadow = true; lo.receiveShadow = true;
+      hi.computeBoundingSphere(); lo.computeBoundingSphere();
+      this.group.add(hi, lo);
+      const c = hi.boundingSphere.center;
+      this.treeChunks.push({ hi, lo, x: c.x, z: c.z, r: hi.boundingSphere.radius });
     });
     this.treeCount = count;
   }
@@ -283,14 +336,22 @@ export class Props {
     const t = this.track; const p = t.pointSD(s, 0); const W = width;
     const g = new THREE.Group();
     const pm = new THREE.MeshStandardMaterial({ color: 0x2a2d34, roughness: 0.5, metalness: 0.5 });
-    for (const side of [-1, 1]) {
-      const q = t.pointSD(s, side * W); const gy = t.heightAt(q.x, q.z);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.5, height + 2, 0.5), pm); post.position.set(q.x, gy + (height + 2) / 2 - 1, q.z); post.rotation.y = p.th; post.castShadow = true; g.add(post);
+    // posts stand the same height on their own ground and the banner spans their tops, so on a side
+    // slope it follows the hill instead of hanging above one short post; raised if the middle bulges
+    const A = t.pointSD(s, -W), B = t.pointSD(s, W), cy = t.heightAt(p.x, p.z);
+    const ga = t.heightAt(A.x, A.z), gb = t.heightAt(B.x, B.z);
+    const lift = Math.max(0, cy - (ga + gb) / 2);
+    const ta = new THREE.Vector3(A.x, ga + height + lift, A.z), tb = new THREE.Vector3(B.x, gb + height + lift, B.z);
+    for (const [q, gy, tp] of [[A, ga, ta], [B, gb, tb]]) {
+      const ph = tp.y + 0.8 - (gy - 1.5);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.5, ph, 0.5), pm); post.position.set(q.x, gy - 1.5 + ph / 2, q.z); post.rotation.y = p.th; post.castShadow = true; g.add(post);
     }
-    const cy = t.heightAt(p.x, p.z);
-    const lh = Math.max(t.heightAt(t.pointSD(s, -W).x, t.pointSD(s, -W).z), t.heightAt(t.pointSD(s, W).x, t.pointSD(s, W).z), cy);
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(W * 2 + 0.5, 1.6, 0.4), new THREE.MeshStandardMaterial({ map: this.banner(label, W * 2, 1.6, color, '#ffffff'), roughness: 0.6 }));
-    beam.position.set(p.x, lh + height, p.z); beam.rotation.y = p.th; beam.castShadow = true; g.add(beam);
+    const span = ta.distanceTo(tb);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(span + 0.5, 1.6, 0.4), new THREE.MeshStandardMaterial({ map: this.banner(label, W * 2, 1.6, color, '#ffffff'), roughness: 0.6 }));
+    beam.position.addVectors(ta, tb).multiplyScalar(0.5);
+    beam.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tb.clone().sub(ta).normalize());
+    beam.castShadow = true; g.add(beam);
+    const lh = beam.position.y - height;
     if (withLights) {
       this.startLights = [];
       for (let i = 0; i < 3; i++) {
@@ -400,6 +461,19 @@ export class Props {
   }
 
   setNight(n) { for (const l of this.nightLights) l.mat.emissiveIntensity = l.day + (l.night - l.day) * n; }
+
+  // tree LOD: full trees near the camera, low trees beyond, nothing past the draw distance
+  updateTrees(cam, scale = 1) {
+    const u = this.treeU; if (!u) return;
+    u.uTreeCam.value.copy(cam);
+    u.uSwitch.value = 170 * Math.min(scale, 1.6); u.uFar.value = 1100 * scale;
+    const sw = u.uSwitch.value + u.uBand.value, far = u.uFar.value;
+    for (const c of this.treeChunks) {
+      const d = Math.hypot(c.x - cam.x, c.z - cam.z);
+      c.hi.visible = d - c.r < sw;
+      c.lo.visible = d + c.r > u.uSwitch.value - u.uBand.value && d - c.r < far;
+    }
+  }
 
   update(dt, time, cheer = 0) {
     for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
