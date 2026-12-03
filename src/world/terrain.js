@@ -27,16 +27,22 @@ export function snowMaterialPatch(mat, shared) {
     sh.uniforms.uSunColor = shared.uSunColor;
     sh.uniforms.uTime = shared.uTime;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 trk;\nvarying vec4 vTrk;\nvarying vec3 vWPos;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvTrk = trk;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 trk;\nvarying vec4 vTrk;\nvarying vec3 vWPos;\nvarying vec3 vWN;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvTrk = trk;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWN = normalize(mat3(modelMatrix) * objectNormal);');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-varying vec4 vTrk; varying vec3 vWPos;
+varying vec4 vTrk; varying vec3 vWPos; varying vec3 vWN;
 uniform vec3 uSunView; uniform vec3 uSunColor; uniform float uTime; uniform sampler2D uCord;
 float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
 vec3 h33(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p, p.yxz+33.33); return fract((p.xxy+p.yxx)*p.zyx); }
 float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+// band-limited fbm: each octave fades out once it gets finer than a pixel, so distant rock doesn't shimmer
+float fbm4(vec2 p, float oct){ float fw = length(fwidth(p)); float a = 0.5, s = 0.0, f = 1.0;
+  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+// rock is projected onto the plane it faces, so cliffs get detail instead of stretched streaks
+vec2 rockUV(){ vec2 t = normalize(vec2(-vWN.z, vWN.x) + 1e-4); vec2 wall = vec2(dot(vWPos.xz, t), vWPos.y); return mix(wall, vWPos.xz, smoothstep(0.75, 0.95, vWN.y)); }
+float rockMask(float n){ return smoothstep(0.035, -0.035, vWN.y - 0.74 + (n - 0.5) * 0.32) * (1.0 - vTrk.y); }
 vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   vec3 sx = dFdx(surf_pos), sy = dFdy(surf_pos), R1 = cross(sy, surf_norm), R2 = cross(surf_norm, sx);
   float det = dot(sx, R1) * fd; vec3 g = sign(det) * (dHdxy.x * R1 + dHdxy.y * R2);
@@ -49,6 +55,21 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   float off = 1.0 - vTrk.y;
   diffuseColor.rgb *= mix(1.0, 0.93 + 0.09 * m, off * 0.8 + 0.25);
   diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.95, 0.98, 1.03), smoothstep(0.35, 0.75, m) * off);
+  // exposed rock: layered granite with darker cracks, snow clinging to ledges
+  vec2 ruv = rockUV();
+  float dist0 = length(vViewPosition);
+  float rn = fbm4(ruv * 0.045, 4.0);
+  float rk = rockMask(rn);
+  {
+    float ao = clamp(vColor.g / 0.9, 0.5, 1.1);
+    float sfw = length(fwidth(vWPos.y * 0.55 + rn * 7.0));
+    float strata = 0.5 + 0.5 * sin(vWPos.y * 0.55 + rn * 7.0 + vnoise(ruv * 0.02) * 4.0) * (1.0 - smoothstep(0.6, 1.6, sfw));
+    float fine = fbm4(ruv * 0.35, 4.0);
+    vec3 rc = mix(vec3(0.20, 0.19, 0.19), vec3(0.42, 0.39, 0.36), strata * 0.32 + fine * 0.7);
+    rc = mix(rc, vec3(0.33, 0.27, 0.22), smoothstep(0.55, 0.8, vnoise(ruv * 0.012)) * 0.45);
+    rc *= 0.7 + 0.45 * smoothstep(0.25, 0.7, fine);
+    diffuseColor.rgb = mix(diffuseColor.rgb, rc * ao, rk);
+  }
 }`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 {
@@ -67,7 +88,11 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0032 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
   float tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
   float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
-  float hb = cord + tracks + rip;
+  vec2 ruv = rockUV();
+  float rk = rockMask(fbm4(ruv * 0.045, 4.0));
+  float rockH = (fbm4(ruv * 0.12, 5.0) * 1.4 + fbm4(ruv * 0.6, 3.0) * 0.35) * rk; // derivatives need uniform flow, so no branch
+  float grain = (vnoise(vWPos.xz * 5.0) - 0.5) * 0.012 * (1.0 - smoothstep(6.0, 25.0, dist));
+  float hb = cord + tracks + rip * (1.0 - rk) + rockH + grain;
   normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -79,10 +104,10 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   vec3 H = normalize(uSunView + normalize(-vViewPosition));
   float gl = pow(max(dot(fN, H), 0.0), 800.0) * step(0.55, r.x);
   float fade = 1.0 - smoothstep(20.0, 140.0, dist);
-  totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5);
+  totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - rockMask(fbm4(rockUV() * 0.045, 4.0)));
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v3';
+  mat.customProgramCacheKey = () => 'snow-v4';
 }
 
 export class Terrain {
@@ -128,7 +153,7 @@ export class Terrain {
   buildVertexData() {
     const t = this.track, n = t.nx * t.nz;
     this.N = new Float32Array(n * 3); this.C = new Float32Array(n * 3); this.T = new Float32Array(n * 4);
-    const snow = [0.87, 0.9, 0.97], piste = [0.91, 0.93, 0.98], rock = [0.27, 0.25, 0.25], rockLight = [0.42, 0.4, 0.4], iceC = [0.78, 0.88, 0.98];
+    const snow = [0.87, 0.9, 0.97], piste = [0.91, 0.93, 0.98], iceC = [0.78, 0.88, 0.98];
     for (let j = 0; j < t.nz; j++) for (let i = 0; i < t.nx; i++) {
       const k = j * t.nx + i;
       const il = Math.max(0, i - 1), ir = Math.min(t.nx - 1, i + 1), jd = Math.max(0, j - 1), ju = Math.min(t.nz - 1, j + 1);
@@ -140,13 +165,15 @@ export class Terrain {
       const mask = 1 - smoothstep(W - 1, W + 3, Math.abs(d));
       let ice = 0;
       for (const ic of t.ice) if (s > ic.s0 && s < ic.s1) ice = mask * smoothstep(ic.s0, ic.s0 + 6, s) * (1 - smoothstep(ic.s1 - 6, ic.s1, s)) * (1 - smoothstep(W - 8, W - 2, Math.abs(d)));
-      // rock where steep, with noise so cliffs read as strata
-      const steep = smoothstep(0.80, 0.62, ny + t.noise(i * 0.09, j * 0.09) * 0.05);
-      const strata = 0.5 + 0.5 * Math.sin(t.H[k] * 0.45 + t.noiseB(i * 0.03, j * 0.03) * 3);
-      const rc = [rock[0] + (rockLight[0] - rock[0]) * strata, rock[1] + (rockLight[1] - rock[1]) * strata, rock[2] + (rockLight[2] - rock[2]) * strata];
+      // rock is drawn per pixel in the shader; here only snow, darkened in hollows and gullies
+      let sum = 0, cnt = 0;
+      for (const [a, b] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, 2], [-2, 2], [2, -2]]) {
+        const ii = Math.min(t.nx - 1, Math.max(0, i + a)), jj = Math.min(t.nz - 1, Math.max(0, j + b)); sum += t.H[jj * t.nx + ii]; cnt++;
+      }
+      const ao = clamp(1 + (t.H[k] - sum / cnt) * 0.05, 0.72, 1.06) * (1 - (1 - mask) * 0.0);
       const base = mask > 0 ? [snow[0] + (piste[0] - snow[0]) * mask, snow[1] + (piste[1] - snow[1]) * mask, snow[2] + (piste[2] - snow[2]) * mask] : snow;
       const sn = [base[0] + (iceC[0] - base[0]) * ice, base[1] + (iceC[1] - base[1]) * ice, base[2] + (iceC[2] - base[2]) * ice];
-      for (let c = 0; c < 3; c++) this.C[k * 3 + c] = sn[c] + (rc[c] - sn[c]) * steep;
+      for (let c = 0; c < 3; c++) this.C[k * 3 + c] = sn[c] * ao;
       this.T[k * 4] = d; this.T[k * 4 + 1] = mask; this.T[k * 4 + 2] = ice; this.T[k * 4 + 3] = s;
     }
   }
@@ -215,9 +242,47 @@ export class Terrain {
 }
 
 // Distant mountain range around the valley: snow-capped ridged peaks that fog turns blue.
+// distant mountains: snow lines broken up by noise, rock with layered colour and large-scale relief
+function peakMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, fog: true });
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPW; varying vec3 vPN;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvPW = (modelMatrix * vec4(transformed, 1.0)).xyz; vPN = normalize(mat3(modelMatrix) * objectNormal);');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vPW; varying vec3 vPN;
+float ph(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
+float pf(vec2 p){ float fw = length(fwidth(p)); float a = 0.5, s = 0.0, f = 1.0;
+  for (int i = 0; i < 5; i++) { s += a * mix(0.5, pn(p), 1.0 - smoothstep(0.2, 0.5, fw * f)); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+vec2 puv(){ vec2 t = normalize(vec2(-vPN.z, vPN.x) + 1e-4); return mix(vec2(dot(vPW.xz, t), vPW.y), vPW.xz, smoothstep(0.75, 0.95, vPN.y)); }
+vec3 pBump(vec3 sp, vec3 sn, vec2 dh){ vec3 sx = dFdx(sp), sy = dFdy(sp), r1 = cross(sy, sn), r2 = cross(sn, sx); float det = dot(sx, r1); return normalize(abs(det) * sn - sign(det) * (dh.x * r1 + dh.y * r2)); }
+`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  vec2 uv = puv();
+  float n = pf(uv * 0.006);
+  float prior = smoothstep(0.3, 0.85, vColor.g);
+  float snow = smoothstep(0.42, 0.58, prior + (n - 0.5) * 0.7 + (vPN.y - 0.7) * 0.6);
+  float strata = 0.5 + 0.5 * sin(vPW.y * 0.035 + n * 9.0 + pf(uv * 0.003) * 6.0);
+  vec3 rock = mix(vec3(0.22, 0.21, 0.21), vec3(0.42, 0.38, 0.35), strata * 0.12 + pf(uv * 0.02) * 0.9);
+  diffuseColor.rgb = mix(rock, vec3(0.9, 0.93, 0.98) * (0.92 + 0.08 * n), snow);
+}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{
+  vec2 uv = puv();
+  float hb = pf(uv * 0.012) * 40.0 + pf(uv * 0.05) * 10.0;
+  normal = pBump(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)));
+}`);
+  };
+  mat.customProgramCacheKey = () => 'peaks-v1';
+  return mat;
+}
+
 export function buildPeaks(track, noise, rand) {
   const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, fog: true });
+  const mat = peakMaterial();
   const cx = track.x0 + (track.nx * track.cell) / 2, cz = track.z0 + (track.nz * track.cell) / 2;
   const span = Math.max(track.nx, track.nz) * track.cell;
   const baseY = track.yc(track.L) - 200;

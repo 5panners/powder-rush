@@ -33,12 +33,41 @@ const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality
 // Colour grade on the HDR image before tone mapping: cool shadows, warm highlights, a touch more
 // saturation, a soft vignette, and fine grain that hides banding in the sky gradients.
 const GRADE = {
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uNight: { value: 0 }, uAspect: { value: 1.6 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uNight: { value: 0 }, uAspect: { value: 1.6 },
+    uSunUV: { value: new THREE.Vector2(0.5, 0.5) }, uSunAmt: { value: 0 }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uSpeed: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uNight, uAspect; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uNight, uAspect, uSunAmt, uSpeed; uniform vec2 uSunUV; uniform vec3 uSunCol; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
     void main(){
       vec4 c = texture2D(tDiffuse, vUv);
+      // speed: edges smear toward the centre with a little colour fringing
+      if (uSpeed > 0.01) {
+        vec2 dir = vUv - 0.5;
+        float e = smoothstep(0.2, 0.75, length(dir * vec2(uAspect, 1.0))) * uSpeed;
+        vec3 acc = c.rgb;
+        for (int i = 1; i < 7; i++) acc += texture2D(tDiffuse, vUv - dir * float(i) * 0.011 * uSpeed).rgb;
+        c.rgb = mix(c.rgb, acc / 7.0, e);
+        c.r = mix(c.r, texture2D(tDiffuse, vUv + dir * 0.006 * e).r, 0.6 * e);
+        c.b = mix(c.b, texture2D(tDiffuse, vUv - dir * 0.006 * e).b, 0.6 * e);
+      }
+      // sun glare: glow, a soft horizontal streak and ghosts, only while the sun disc is actually visible
+      if (uSunAmt > 0.01) {
+        float occ = 0.0;
+        for (int i = 0; i < 6; i++) { float a = float(i) * 1.047; occ += smoothstep(2.0, 6.0, lum(texture2D(tDiffuse, uSunUV + vec2(cos(a), sin(a) * uAspect) * 0.006).rgb)); }
+        occ = occ / 6.0 * uSunAmt;
+        vec2 sd = (vUv - uSunUV) * vec2(uAspect, 1.0); float r = length(sd);
+        vec3 g = uSunCol * (exp(-r * 5.0) * 0.22 + exp(-r * 22.0) * 0.5 + exp(-abs(sd.y) * 120.0) * exp(-abs(sd.x) * 2.2) * 0.18);
+        vec2 axis = vec2(0.5) - uSunUV;
+        for (int i = 0; i < 4; i++) {
+          float k = float(i) == 0.0 ? 0.6 : float(i) == 1.0 ? 1.25 : float(i) == 2.0 ? 1.7 : 2.3;
+          float rad = float(i) == 3.0 ? 0.11 : 0.035 + float(i) * 0.02;
+          float d = length((vUv - (uSunUV + axis * k)) * vec2(uAspect, 1.0));
+          vec3 tint = float(i) == 1.0 ? vec3(0.5, 0.8, 1.0) : float(i) == 3.0 ? vec3(0.6, 1.0, 0.7) : vec3(1.0, 0.75, 0.5);
+          g += uSunCol * tint * smoothstep(rad, rad * 0.55, d) * 0.035;
+        }
+        c.rgb += g * occ;
+      }
       float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
       float t = l / (1.0 + l);
       c.rgb = mix(vec3(l), c.rgb, 1.08 + uNight * 0.1);
@@ -129,6 +158,7 @@ class App {
     const terrain = new Terrain(track, this.shared);
     const peaks = buildPeaks(track, makeNoise2D(def.seed + 5), mulberry32(def.seed + 3));
     this.scene.add(terrain.group, peaks);
+    { const a = track.pointSD(0, 0), b = track.pointSD(track.L, 0); this.sky.uniforms.uAurDir.value.set(b.x - a.x, b.z - a.z).normalize(); }
     const props = new Props(track, this.scene);
     this.props = props;
     this.world = { track, terrain, peaks, props, rails: props.railSegs, treeHit: (x, z, r) => props.treeHit(x, z, r), others: [] };
@@ -480,8 +510,25 @@ class App {
     this.world?.terrain.update(this.camera.position, this.q.lod);
     this.props?.updateTrees(this.camera.position, this.q.lod * (this.profile.treeDist || 1));
     this.grade.uniforms.uTime.value = this.time; this.grade.uniforms.uNight.value = this.sky.night;
+    this.updateLensFx(dt);
     this.composer.render();
     this.adaptResolution(dt);
+  }
+
+  // sun position on screen for the glare, and how hard the speed blur is
+  updateLensFx(dt) {
+    const u = this.grade.uniforms;
+    const sv = this.sky.uniforms.uSunDir.value;
+    const p = this._sunP || (this._sunP = new THREE.Vector3());
+    p.copy(this.camera.position).addScaledVector(sv, 1000).project(this.camera);
+    const inView = p.z < 1 && Math.abs(p.x) < 1.3 && Math.abs(p.y) < 1.3 ? 1 : 0;
+    u.uSunUV.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+    u.uSunAmt.value = inView * this.sky.uniforms.uSunVis.value * (1 - this.sky.night) * (this.q.bloom ? 1 : 0);
+    u.uSunCol.value.copy(this.sky.sun.color).multiplyScalar(0.6);
+    const st = this.race && !this.paused ? this.race.local?.st : null;
+    let target = 0;
+    if (st) target = Math.min(1, smoothstep(24, 40, st.speed) * 0.45 + (st.boosting ? 0.35 : 0) + (st.superT > 0 ? 0.3 : 0));
+    u.uSpeed.value += (target - u.uSpeed.value) * (1 - Math.exp(-4 * dt));
   }
 
   // dynamic resolution keeps the frame rate inside the chosen tier

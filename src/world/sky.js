@@ -24,7 +24,7 @@ const FRAG = `
 precision highp float;
 varying vec3 vDir;
 uniform vec3 uSunDir, uMoonDir, uZen, uHor, uSunCol, uGround, uCloudLit, uCloudShade;
-uniform float uSunVis, uNight, uAurora, uTime, uCloud;
+uniform float uSunVis, uNight, uAurora, uTime, uCloud; uniform vec2 uAurDir;
 float h31(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
 float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
@@ -68,23 +68,33 @@ void main(){
     cc += uSunCol * pow(max(mu, 0.), 10.) * 0.6 * uSunVis;
     col = mix(col, cc, cov * smoothstep(0.0, 0.1, y) * 0.92);
   }
+  // high cirrus: thin, wind-stretched wisps that catch the sun even in clear weather
+  if (y > 0.0) {
+    vec2 cp = v.xz / (y + 0.12) * 0.55 + vec2(uTime * 0.004, 0.0);
+    float ci = fbm(vec2(cp.x * 0.5, cp.y * 3.2) + fbm(cp * 1.3) * 1.6);
+    float cir = smoothstep(0.56, 0.86, ci) * (0.3 + 0.35 * uCloud) * smoothstep(0.03, 0.3, y) * (1.0 - uNight * 0.75);
+    vec3 cic = mix(uCloudLit, vec3(1.0), 0.35) + uSunCol * pow(max(mu, 0.), 6.) * 0.7 * uSunVis;
+    col = mix(col, cic, cir * 0.55);
+  }
   // aurora: ray-march through a curtain layer
   if (uAurora > 0.01 && y > 0.02) {
     vec3 acc = vec3(0.);
     float tt = uTime * 0.06;
+    float jit = h21(gl_FragCoord.xy + fract(uTime) * 61.0); // dithered start hides the march steps
     for (int i = 0; i < 22; i++) {
-      float fi = float(i) / 22.0;
-      float hgt = 1.0 + fi * 1.6;
-      vec2 pt = v.xz * (hgt / max(y, 0.035)) * 0.9;
+      float fi = (float(i) + jit) / 22.0;
+      float hgt = 1.0 + fi * 2.4;
+      vec2 pt = v.xz * (hgt / max(y, 0.035)) * 0.7;
       float warp = fbm3(pt * 0.12 + vec2(tt, -tt * 0.6)) * 6.0;
       float g = pt.y * 0.55 + sin(pt.x * 0.18 + tt * 2.0) * 1.6 + warp;
       float band = pow(1.0 - abs(sin(g)), 10.0) + 0.6 * pow(1.0 - abs(sin(g * 0.5 + 1.3)), 16.0);
-      float rays = 0.55 + 0.45 * vn(vec2(pt.x * 2.2 + pt.y * 1.1 + warp * 3.0, tt * 4.0));
+      float rays = 0.45 + 0.55 * vn(vec2(pt.x * 2.2 + pt.y * 1.1 + warp * 3.0, tt * 4.0)) * (0.7 + 0.3 * vn(vec2(pt.x * 9.0 + warp * 5.0, tt * 9.0)));
       float pulse = 0.65 + 0.35 * sin(uTime * 0.21 + pt.x * 0.05 + warp);
       vec3 ac = mix(vec3(0.08, 1.0, 0.45), vec3(0.75, 0.12, 0.65), smoothstep(0.25, 1.0, fi));
       acc += ac * band * rays * pulse * pow(1.0 - fi, 1.4) * smoothstep(0.0, 0.12, fi + 0.02);
     }
-    col += acc * 0.16 * uAurora * smoothstep(0.02, 0.3, y) * (0.3 + 0.7 * uNight);
+    float aim = 0.3 + 0.7 * smoothstep(-0.3, 0.7, dot(normalize(v.xz + 1e-4), uAurDir)); // strongest down the valley, where riders look
+    col += acc * 0.26 * aim * uAurora * smoothstep(0.0, 0.22, y) * (0.3 + 0.7 * uNight);
   }
   col = mix(col, uGround, smoothstep(0.0, -0.12, y));
   gl_FragColor = vec4(col, 1.0);
@@ -100,7 +110,7 @@ export class SkySystem {
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
       uZen: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() },
       uGround: { value: new THREE.Color() }, uCloudLit: { value: new THREE.Color() }, uCloudShade: { value: new THREE.Color() },
-      uSunVis: { value: 1 }, uNight: { value: 0 }, uAurora: { value: 0 }, uTime: { value: 0 }, uCloud: { value: 0.3 },
+      uSunVis: { value: 1 }, uNight: { value: 0 }, uAurora: { value: 0 }, uTime: { value: 0 }, uCloud: { value: 0.3 }, uAurDir: { value: new THREE.Vector2(0, 1) },
     };
     const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false });
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(9000, 48, 24), mat);
@@ -110,7 +120,7 @@ export class SkySystem {
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
     const sc = this.sun.shadow.camera; sc.left = -60; sc.right = 60; sc.top = 60; sc.bottom = -60; sc.near = 1; sc.far = 600;
-    this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.6;
+    this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0003; this.sun.shadow.normalBias = 0.04;
     scene.add(this.sun, this.sun.target);
     this.hemi = new THREE.HemisphereLight(0x9fc0ff, 0x556070, 0.8);
     scene.add(this.hemi);
@@ -165,10 +175,12 @@ export class SkySystem {
     const useMoon = el < -0.05;
     this.lightDir = useMoon ? moonDir : sunDir;
     this.sun.color.copy(useMoon ? new THREE.Color(0x9fb4e0) : k.sun);
-    this.sun.intensity = (useMoon ? k.si : k.si * smoothstep(-0.05, 0.08, el)) * (1 - overcast * 0.7);
-    this.hemi.color.copy(k.sky); this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.6);
+    this.sun.intensity = (useMoon ? k.si : k.si * smoothstep(-0.05, 0.08, el)) * (1 - overcast * 0.85);
+    this.hemi.color.copy(k.sky); this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.9);
     this.fog.color.copy(grey(k.fog, overcast * 0.6));
-    this.fog.density = 0.000085 * w.fog;
+    // snowfall closes the view in fast: density grows faster than the weather's fog factor, capped so the course stays readable
+    this.fog.density = Math.min(0.0035, 0.000085 * Math.pow(w.fog, 2.4));
+    u.uHor.value.lerp(this.fog.color, overcast * 0.75);
     this.exposure = k.exp;
     this.shared.uSunColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity * 0.5);
     if (force || Math.abs(h - this.lastEnvHour) > 0.25) this.updateEnv(h);
@@ -185,7 +197,7 @@ export class SkySystem {
   setShadowDistance(d) {
     const sc = this.sun.shadow.camera;
     sc.left = -d; sc.right = d; sc.top = d; sc.bottom = -d; sc.far = 400 + d * 4; sc.updateProjectionMatrix();
-    this.sun.shadow.normalBias = 0.6 * Math.max(1, d / 60);
+    this.sun.shadow.normalBias = 0.04 * Math.max(1, d / 60);
     this.shadowDist = d;
   }
 

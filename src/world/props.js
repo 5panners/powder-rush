@@ -1,6 +1,7 @@
 // Set dressing and gameplay props: trees (instanced per chunk), rocks, start gate, checkpoints, finish arena,
 // kickers' lip lights, rails, boost pads, piste markers, chalets, gondola, crowd.
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32, smoothstep, clamp } from '../util/math.js';
 
 // Spruce: drooping, jagged tiers of dark needles with snow lying in clumps on the upper faces.
@@ -194,15 +195,34 @@ export class Props {
 
   buildRocks() {
     const t = this.track, rand = this.rand;
-    const g = new THREE.IcosahedronGeometry(1, 1);
+    // boulders: displaced, smooth-shaded, grey granite with snow lying only on their tops
+    const g = new THREE.IcosahedronGeometry(1, 3);
     const p = g.attributes.position;
-    for (let k = 0; k < p.count; k++) { const s = 0.75 + rand() * 0.5; p.setXYZ(k, p.getX(k) * s, p.getY(k) * s * 0.7, p.getZ(k) * s); }
-    g.computeVertexNormals();
+    const rn = mulberry32(77);
+    const bumps = Array.from({ length: 7 }, () => [new THREE.Vector3(rn() - 0.5, rn() - 0.5, rn() - 0.5).normalize(), 0.15 + rn() * 0.25]);
+    const v = new THREE.Vector3();
+    for (let k = 0; k < p.count; k++) {
+      v.fromBufferAttribute(p, k).normalize();
+      let r = 1; for (const [d, a] of bumps) r += a * Math.pow(Math.max(0, v.dot(d)), 3) - a * 0.25;
+      r += (t.noise(v.x * 3 + 5, v.z * 3 + v.y * 2) * 0.12);
+      p.setXYZ(k, v.x * r * 1.1, v.y * r * 0.72, v.z * r);
+    }
+    g.deleteAttribute('normal'); g.deleteAttribute('uv');
+    const gs = mergeVertices(g); gs.computeVertexNormals(); // shared vertices give smooth shading
+    return this.placeRocks(gs, t, rand);
+  }
+
+  placeRocks(g, t, rand) {
+    const p = g.attributes.position;
     const col = new Float32Array(p.count * 3);
     const n = g.attributes.normal;
-    for (let k = 0; k < p.count; k++) { const sn = smoothstep(0.55, 0.8, n.getY(k)); col[k * 3] = 0.34 + 0.54 * sn; col[k * 3 + 1] = 0.32 + 0.58 * sn; col[k * 3 + 2] = 0.3 + 0.66 * sn; }
+    for (let k = 0; k < p.count; k++) {
+      const sn = smoothstep(0.62, 0.82, n.getY(k) + t.noise(p.getX(k) * 4, p.getZ(k) * 4) * 0.12) * smoothstep(-0.1, 0.2, p.getY(k));
+      const gr = 0.28 + t.noise(p.getX(k) * 6 + 2, p.getY(k) * 6) * 0.05;
+      col[k * 3] = gr + (0.9 - gr) * sn; col[k * 3 + 1] = gr * 0.96 + (0.92 - gr * 0.96) * sn; col[k * 3 + 2] = gr * 0.93 + (0.98 - gr * 0.93) * sn;
+    }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
     const n0 = Math.floor(900 * t.def.rocks);
     const im = new THREE.InstancedMesh(g, mat, n0);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pp = new THREE.Vector3();
@@ -213,7 +233,7 @@ export class Props {
       const pt = t.pointSD(s, d); const h = t.heightAt(pt.x, pt.z); const nn = t.normalAt(pt.x, pt.z);
       if (nn.y > 0.93 && rand() < 0.7) continue;
       const size = 0.8 + Math.pow(rand(), 3) * 7;
-      pp.set(pt.x, h - size * (0.3 + (1 - nn.y) * 1.2), pt.z); q.setFromEuler(new THREE.Euler(rand() * 0.4, rand() * 6.28, rand() * 0.4)); sc.set(size, size, size);
+      pp.set(pt.x, h - size * (0.3 + (1 - nn.y) * 1.2), pt.z); q.setFromEuler(new THREE.Euler(rand() * 0.15, rand() * 6.28, rand() * 0.15)); sc.set(size, size, size);
       m.compose(pp, q, sc); im.setMatrixAt(c++, m);
       if (Math.abs(d) - t.widthAt(s) < 40) { const key = this.hashKey(pt.x, pt.z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([pt.x, pt.z, size * 0.8]); }
     }
