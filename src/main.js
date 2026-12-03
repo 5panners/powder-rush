@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { RIDERS, BOARDS, TRACKS, TOD_PRESETS, WEATHER, MAX_PLAYERS } from './config.js';
 import { Track } from './world/track.js';
 import { Terrain, buildPeaks } from './world/terrain.js';
@@ -22,12 +23,32 @@ import { mulberry32, fmtTime, ordinal, makeNoise2D, smoothstep } from './util/ma
 
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
-  ultra: { pr: 2, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
-  high: { pr: 1.5, shadow: 2048, bloom: true, particles: 1, lod: 1 },
-  medium: { pr: 1, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
-  low: { pr: 0.8, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
+  ultra: { pr: 2, msaa: 4, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
+  high: { pr: 1.5, msaa: 4, shadow: 2048, bloom: true, particles: 1, lod: 1 },
+  medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
+  low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
 const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+
+// Colour grade on the HDR image before tone mapping: cool shadows, warm highlights, a touch more
+// saturation, a soft vignette, and fine grain that hides banding in the sky gradients.
+const GRADE = {
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uNight: { value: 0 }, uAspect: { value: 1.6 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uNight, uAspect; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main(){
+      vec4 c = texture2D(tDiffuse, vUv);
+      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      float t = l / (1.0 + l);
+      c.rgb = mix(vec3(l), c.rgb, 1.08 + uNight * 0.1);
+      c.rgb *= mix(vec3(0.95, 0.99, 1.07), vec3(1.04, 1.0, 0.95), smoothstep(0.15, 0.7, t));
+      vec2 q = (vUv - 0.5) * vec2(uAspect, 1.0);
+      c.rgb *= 1.0 - (0.22 + uNight * 0.12) * smoothstep(0.25, 1.05, dot(q, q) * 1.6);
+      c.rgb += (h(vUv * 911.0 + fract(uTime) * 37.0) - 0.5) * 0.012 * (0.3 + t);
+      gl_FragColor = c;
+    }`,
+};
 
 class App {
   constructor() {
@@ -50,10 +71,14 @@ class App {
     this.trails = new Trails(this.scene);
     this.world = null; this.race = null; this.net = null; this.paused = false;
     this.time = 0; this.frameAvg = 16; this.dynScale = 1;
-    this.composer = new EffectComposer(this.renderer);
+    // HDR targets with 4x MSAA: the composer would otherwise lose the canvas's antialiasing
+    const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.55, 2.4);
     this.composer.addPass(this.bloom);
+    this.grade = new ShaderPass(GRADE);
+    this.composer.addPass(this.grade);
     this.composer.addPass(new OutputPass());
     this.applyQuality();
     addEventListener('resize', () => this.resize());
@@ -77,6 +102,7 @@ class App {
     this.sky.sun.castShadow = q.shadow > 0;
     if (q.shadow > 0 && this.sky.sun.shadow.mapSize.x !== q.shadow) { this.sky.sun.shadow.mapSize.set(q.shadow, q.shadow); this.sky.sun.shadow.map?.dispose(); this.sky.sun.shadow.map = null; }
     this.bloom.enabled = q.bloom;
+    for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) if (t.samples !== q.msaa) { t.samples = q.msaa; t.dispose(); }
     if (this.particles) { this.scene.remove(this.particles.snow.points, this.particles.glow.points, this.particles.fall); }
     this.particles = new Particles(this.scene, q.particles);
     this.resize();
@@ -86,6 +112,7 @@ class App {
     this.renderer.setSize(w, h, false); this.composer.setSize(w, h);
     this.composer.setPixelRatio?.(this.renderer.getPixelRatio());
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    if (this.grade) this.grade.uniforms.uAspect.value = w / h;
     this.particles?.setLight(this.partLight || new THREE.Color(1, 1, 1), h * this.renderer.getPixelRatio() * 0.9);
   }
 
@@ -448,6 +475,7 @@ class App {
     this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);
     this.particles.update(dt, this.camera.position, this.weather, this.time);
     this.world?.terrain.update(this.camera.position, this.q.lod);
+    this.grade.uniforms.uTime.value = this.time; this.grade.uniforms.uNight.value = this.sky.night;
     this.composer.render();
     this.adaptResolution(dt);
   }

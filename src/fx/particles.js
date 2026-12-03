@@ -4,22 +4,23 @@ import * as THREE from 'three';
 
 const VS = `
 attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
-varying float vAlpha; varying vec3 vColor;
+varying float vAlpha; varying vec3 vColor; varying float vHard;
 uniform float uScale;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = aSize * uScale / max(0.5, -mv.z);
-  vAlpha = aAlpha; vColor = aColor;
+  gl_PointSize = min(aSize * uScale / max(0.5, -mv.z), uScale * 0.06);
+  vAlpha = aAlpha * smoothstep(1.2, 4.5, -mv.z); vColor = aColor; // never blot out the lens
+  vHard = 1.0 - smoothstep(0.1, 0.22, aSize); // small grains are crisp, big puffs are soft mist
 }`;
 const FS = `
-varying float vAlpha; varying vec3 vColor;
+varying float vAlpha; varying vec3 vColor; varying float vHard;
 uniform vec3 uLight;
 void main(){
   vec2 c = gl_PointCoord - 0.5; float r = length(c);
   if (r > 0.5) discard;
-  float soft = smoothstep(0.5, 0.0, r);
-  float shade = 0.8 + 0.35 * (0.5 - c.y);
+  float soft = mix(smoothstep(0.5, 0.0, r), smoothstep(0.5, 0.32, r), vHard);
+  float shade = mix(0.8 + 0.35 * (0.5 - c.y), 0.9 + 0.5 * (0.3 - c.y - c.x * 0.3), vHard);
   gl_FragColor = vec4(vColor * uLight * shade, vAlpha * soft);
 }`;
 
@@ -119,8 +120,11 @@ export class Particles {
         const tail = (rnd() - 0.6) * 1.4;
         const x = st.x + fx * tail + rx * side * 0.15, z = st.z + fz * tail + rz * side * 0.15;
         const out = 2 + rnd() * 4 + Math.abs(st.edge) * sp * 0.25;
-        this.snow.spawn(x, st.y + 0.1, z, rx * side * out + st.vx * 0.25 + (rnd() - 0.5) * 2, 1.5 + rnd() * 3 + (powder ? 2.5 : 0), rz * side * out + st.vz * 0.25 + (rnd() - 0.5) * 2,
-          0.5 + rnd() * 0.7 + (powder ? 0.8 : 0), 0.12 + rnd() * 0.12, powder ? 1.6 : 0.7, 0.85, 1, 1, 1, 2.2, 5);
+        const vx = rx * side * out + st.vx * 0.25 + (rnd() - 0.5) * 2, vz = rz * side * out + st.vz * 0.25 + (rnd() - 0.5) * 2;
+        if (rnd() < 0.78) // crisp grains of snow thrown off the edge, arcing back down
+          this.snow.spawn(x, st.y + 0.1, z, vx, 1.8 + rnd() * 3.2 + (powder ? 2.5 : 0), vz, 0.45 + rnd() * 0.5 + (powder ? 0.5 : 0), 0.035 + rnd() * 0.05, 0.02, 0.95, 1, 1, 1, 1.4, 9);
+        else // a thin veil of mist behind them
+          this.snow.spawn(x, st.y + 0.15, z, vx * 0.6, 0.8 + rnd() * 1.5, vz * 0.6, 0.5 + rnd() * 0.5 + (powder ? 0.8 : 0), 0.22 + rnd() * 0.15, powder ? 1.4 : 0.8, powder ? 0.3 : 0.2, 1, 1, 1, 2.5, 1);
       }
       if (powder && sp > 6 && rnd() < dt * 18 * this.q) this.snow.spawn(st.x - fx * 0.8, st.y + 0.4, st.z - fz * 0.8, st.vx * 0.1, 1 + rnd(), st.vz * 0.1, 2.2, 0.8, 3.5, 0.45, 1, 1, 1, 0.8, -0.1);
     }
@@ -132,9 +136,10 @@ export class Particles {
   }
 
   burst(x, y, z, n, power, vx = 0, vz = 0) {
-    for (let i = 0; i < n * 0.6 * this.q; i++) {
-      const a = Math.random() * 6.28, s = power * (0.4 + Math.random() * 0.8);
-      this.snow.spawn(x, y + 0.1, z, Math.cos(a) * s + vx * 0.3, 1 + Math.random() * power * 0.6, Math.sin(a) * s + vz * 0.3, 0.5 + Math.random() * 0.6, 0.1 + Math.random() * 0.12, 0.55, 0.7, 1, 1, 1, 2.4, 4);
+    for (let i = 0; i < n * 0.8 * this.q; i++) {
+      const a = Math.random() * 6.28, sp = power * (0.4 + Math.random() * 0.8), mist = Math.random() < 0.25;
+      this.snow.spawn(x, y + 0.1, z, Math.cos(a) * sp + vx * 0.3, 1 + Math.random() * power * 0.6, Math.sin(a) * sp + vz * 0.3,
+        0.45 + Math.random() * 0.5, mist ? 0.25 + Math.random() * 0.12 : 0.04 + Math.random() * 0.05, mist ? 0.7 : 0.02, mist ? 0.25 : 0.95, 1, 1, 1, mist ? 2.6 : 1.5, mist ? 1.5 : 8);
     }
   }
 

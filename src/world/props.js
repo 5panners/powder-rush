@@ -3,35 +3,53 @@
 import * as THREE from 'three';
 import { mulberry32, smoothstep, clamp } from '../util/math.js';
 
-function treeGeometry(rand) {
+// Spruce: drooping, jagged tiers of dark needles with snow lying in clumps on the upper faces.
+function treeGeometry(rand, hue) {
   const parts = [];
-  const tiers = 6;
+  const tiers = 8;
   for (let i = 0; i < tiers; i++) {
     const t = i / tiers;
-    const r = 2.4 * (1 - t * 0.82), h = 2.4 - t * 0.6;
-    const g = new THREE.ConeGeometry(r, h, 9, 1, true);
-    g.translate(0, 1.6 + i * 1.45 + h / 2, 0);
-    // jagged rim
+    const r = 2.5 * Math.pow(1 - t, 0.9) * (0.9 + rand() * 0.2) + 0.25, h = 2.1 - t * 0.7;
+    const base = 1.5 + i * 1.2;
+    const g = new THREE.ConeGeometry(r, h, 11, 2, true);
+    g.translate(0, base + h / 2, 0);
     const p = g.attributes.position;
-    for (let k = 0; k < p.count; k++) if (p.getY(k) < 1.6 + i * 1.45 + 0.1) { p.setX(k, p.getX(k) * (0.85 + rand() * 0.3)); p.setY(k, p.getY(k) - rand() * 0.35); p.setZ(k, p.getZ(k) * (0.85 + rand() * 0.3)); }
+    for (let k = 0; k < p.count; k++) {
+      const y = p.getY(k);
+      if (y < base + 0.05) { const j = 0.8 + rand() * 0.4; p.setX(k, p.getX(k) * j); p.setY(k, y - 0.25 - rand() * 0.45); p.setZ(k, p.getZ(k) * j); }
+      else if (y < base + h * 0.6) { p.setX(k, p.getX(k) * 1.08); p.setY(k, y + 0.1); p.setZ(k, p.getZ(k) * 1.08); }
+    }
     parts.push(g);
   }
-  const trunk = new THREE.CylinderGeometry(0.18, 0.3, 2.2, 6); trunk.translate(0, 1.1, 0);
+  const trunk = new THREE.CylinderGeometry(0.16, 0.3, 2.4, 7); trunk.translate(0, 1.2, 0);
   parts.push(trunk);
-  // merge manually with colours: needles dark green, snow-loaded tops whiter
-  let total = 0; parts.forEach((g) => (total += g.attributes.position.count));
+  let total = 0; parts.forEach((g) => (total += (g.index ? g.index.count : g.attributes.position.count)));
   const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
-  const idx = []; let off = 0;
+  let off = 0;
   parts.forEach((g, gi) => {
     const ng = g.index ? g.toNonIndexed() : g; ng.computeVertexNormals();
-    const p = ng.attributes.position, n = ng.attributes.normal;
-    for (let k = 0; k < p.count; k++) {
-      pos[(off + k) * 3] = p.getX(k); pos[(off + k) * 3 + 1] = p.getY(k); pos[(off + k) * 3 + 2] = p.getZ(k);
-      let c;
-      if (gi === parts.length - 1) c = [0.22, 0.15, 0.1];
-      else { const up = n.getY(k); const snow = smoothstep(0.35, 0.75, up + (rand() - 0.5) * 0.4); c = [0.06 + 0.86 * snow, 0.16 + 0.78 * snow, 0.11 + 0.88 * snow]; }
-      col[(off + k) * 3] = c[0]; col[(off + k) * 3 + 1] = c[1]; col[(off + k) * 3 + 2] = c[2];
-      idx.push(off + k);
+    const p = ng.attributes.position;
+    const tierShade = 0.8 + rand() * 0.4;
+    for (let f = 0; f < p.count; f += 3) {
+      // face normal decides where snow can sit; clumps leave plenty of needles showing
+      const ax = p.getX(f), ay = p.getY(f), az = p.getZ(f);
+      const ux = p.getX(f + 1) - ax, uy = p.getY(f + 1) - ay, uz = p.getZ(f + 1) - az;
+      const vx = p.getX(f + 2) - ax, vy = p.getY(f + 2) - ay, vz = p.getZ(f + 2) - az;
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const up = ny / (Math.hypot(nx, ny, nz) || 1);
+      const snow = gi === parts.length - 1 ? 0 : (rand() < 0.5 ? smoothstep(0.5, 0.78, up) * (0.75 + rand() * 0.25) : 0);
+      for (let v = 0; v < 3; v++) {
+        const k = f + v;
+        pos[(off + k) * 3] = p.getX(k); pos[(off + k) * 3 + 1] = p.getY(k); pos[(off + k) * 3 + 2] = p.getZ(k);
+        let c;
+        if (gi === parts.length - 1) c = [0.2, 0.13, 0.09];
+        else {
+          const sh = tierShade * (0.85 + rand() * 0.3);
+          const g0 = [hue[0] * sh, hue[1] * sh, hue[2] * sh];
+          c = [g0[0] + (0.9 - g0[0]) * snow, g0[1] + (0.93 - g0[1]) * snow, g0[2] + (0.98 - g0[2]) * snow];
+        }
+        col[(off + k) * 3] = c[0]; col[(off + k) * 3 + 1] = c[1]; col[(off + k) * 3 + 2] = c[2];
+      }
     }
     off += p.count;
   });
@@ -81,8 +99,8 @@ export class Props {
 
   buildTrees() {
     const t = this.track, rand = this.rand;
-    const geos = [treeGeometry(mulberry32(1)), treeGeometry(mulberry32(2)), treeGeometry(mulberry32(3))];
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    const geos = [treeGeometry(mulberry32(1), [0.05, 0.13, 0.08]), treeGeometry(mulberry32(2), [0.06, 0.15, 0.07]), treeGeometry(mulberry32(3), [0.045, 0.12, 0.09])];
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, envMapIntensity: 0.5 });
     const byChunk = new Map();
     const step = 7.5 / Math.sqrt(Math.max(0.2, t.def.trees));
     const ext = t.nx * t.cell, len = t.nz * t.cell;
@@ -129,7 +147,7 @@ export class Props {
     g.computeVertexNormals();
     const col = new Float32Array(p.count * 3);
     const n = g.attributes.normal;
-    for (let k = 0; k < p.count; k++) { const sn = smoothstep(0.55, 0.8, n.getY(k)); col[k * 3] = 0.3 + 0.62 * sn; col[k * 3 + 1] = 0.29 + 0.65 * sn; col[k * 3 + 2] = 0.3 + 0.7 * sn; }
+    for (let k = 0; k < p.count; k++) { const sn = smoothstep(0.55, 0.8, n.getY(k)); col[k * 3] = 0.34 + 0.54 * sn; col[k * 3 + 1] = 0.32 + 0.58 * sn; col[k * 3 + 2] = 0.3 + 0.66 * sn; }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
     const n0 = Math.floor(900 * t.def.rocks);
@@ -142,7 +160,7 @@ export class Props {
       const pt = t.pointSD(s, d); const h = t.heightAt(pt.x, pt.z); const nn = t.normalAt(pt.x, pt.z);
       if (nn.y > 0.93 && rand() < 0.7) continue;
       const size = 0.8 + Math.pow(rand(), 3) * 7;
-      pp.set(pt.x, h - size * 0.25, pt.z); q.setFromEuler(new THREE.Euler(rand() * 0.4, rand() * 6.28, rand() * 0.4)); sc.set(size, size, size);
+      pp.set(pt.x, h - size * (0.3 + (1 - nn.y) * 1.2), pt.z); q.setFromEuler(new THREE.Euler(rand() * 0.4, rand() * 6.28, rand() * 0.4)); sc.set(size, size, size);
       m.compose(pp, q, sc); im.setMatrixAt(c++, m);
       if (Math.abs(d) - t.widthAt(s) < 40) { const key = this.hashKey(pt.x, pt.z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([pt.x, pt.z, size * 0.8]); }
     }

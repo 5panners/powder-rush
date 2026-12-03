@@ -180,7 +180,7 @@ export class Track {
       h += e * 0.2 + e * e * 0.0042;
       const k = smoothstep(4, 130, e);
       h += (fbm(this.noise, x / 230, z / 230, 4) * 0.5 + 0.5) * 80 * k;
-      h += ridged(this.noiseB, x / 90, z / 90, 4) * 26 * k;
+      h += ridged(this.noiseB, x / 110, z / 110, 3) * 24 * k;
       h += this.noise(x / 11, z / 11) * 0.45 * smoothstep(0, 14, e);
     }
     if (ad < W + 18 && s > 0 && s < this.L) h += this.featureOffset(s, d, false);

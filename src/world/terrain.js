@@ -42,14 +42,32 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   float det = dot(sx, R1) * fd; vec3 g = sign(det) * (dHdxy.x * R1 + dHdxy.y * R2);
   return normalize(abs(det) * surf_norm - g); }
 `)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  // large wind-packed patches and drifts so open slopes are not one flat white
+  float m = vnoise(vWPos.xz * 0.018) * 0.6 + vnoise(vWPos.xz * 0.07) * 0.4;
+  float off = 1.0 - vTrk.y;
+  diffuseColor.rgb *= mix(1.0, 0.93 + 0.09 * m, off * 0.8 + 0.25);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.95, 0.98, 1.03), smoothstep(0.35, 0.75, m) * off);
+}`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+{
+  // snow scatters light under its surface: faces turned from the sun pick up a cool blue glow,
+  // and shadowed snow keeps a blue cast instead of going grey
+  float facing = dot(normal, uSunView);
+  float sss = (1.0 - abs(facing)) * 0.5 + max(-facing, 0.0) * 0.5;
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * uSunColor * vec3(0.32, 0.55, 0.95) * 0.06 * sss;
+  reflectedLight.indirectDiffuse *= vec3(0.94, 0.99, 1.08);
+}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
   float dist = length(vViewPosition);
-  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.007 * vTrk.y * (1.0 - vTrk.z);
+  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0032 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
+  float tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
   float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
-  float hb = cord + rip;
+  float hb = cord + tracks + rip;
   normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -59,12 +77,12 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   float dist = length(vViewPosition);
   vec3 fN = normalize(normal + (r - 0.5) * 0.9);
   vec3 H = normalize(uSunView + normalize(-vViewPosition));
-  float gl = pow(max(dot(fN, H), 0.0), 900.0) * step(0.55, r.x);
-  float fade = 1.0 - smoothstep(25.0, 140.0, dist);
-  totalEmissiveRadiance += uSunColor * gl * 9.0 * fade * (1.0 - vTrk.z * 0.5);
+  float gl = pow(max(dot(fN, H), 0.0), 800.0) * step(0.55, r.x);
+  float fade = 1.0 - smoothstep(20.0, 140.0, dist);
+  totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5);
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v2';
+  mat.customProgramCacheKey = () => 'snow-v3';
 }
 
 export class Terrain {
@@ -110,7 +128,7 @@ export class Terrain {
   buildVertexData() {
     const t = this.track, n = t.nx * t.nz;
     this.N = new Float32Array(n * 3); this.C = new Float32Array(n * 3); this.T = new Float32Array(n * 4);
-    const snow = [0.93, 0.95, 1.0], piste = [0.97, 0.98, 1.0], rock = [0.27, 0.25, 0.25], rockLight = [0.42, 0.4, 0.4], iceC = [0.78, 0.88, 0.98];
+    const snow = [0.87, 0.9, 0.97], piste = [0.91, 0.93, 0.98], rock = [0.27, 0.25, 0.25], rockLight = [0.42, 0.4, 0.4], iceC = [0.78, 0.88, 0.98];
     for (let j = 0; j < t.nz; j++) for (let i = 0; i < t.nx; i++) {
       const k = j * t.nx + i;
       const il = Math.max(0, i - 1), ir = Math.min(t.nx - 1, i + 1), jd = Math.max(0, j - 1), ju = Math.min(t.nz - 1, j + 1);
@@ -216,10 +234,10 @@ export function buildPeaks(track, noise, rand) {
       const x = p.getX(k) / size, z = p.getZ(k) / size;
       const r = Math.hypot(x, z) * 2;
       const fall = Math.max(0, 1 - r); const shape = fall * fall * (3 - 2 * fall);
-      let rid = 0, a = 1, f = 2.2, w = 1;
+      let rid = 0, a = 1, f = 1.6, w = 1;
       for (let o = 0; o < 6; o++) { let v = 1 - Math.abs(noise(x * f + ox, z * f + oz)); v *= v * w; w = Math.min(1, v * 1.7); rid += v * a; a *= 0.5; f *= 2.05; }
       // the square's flat rim dives out of sight so it never reads as a grey slab on the horizon
-      p.setY(k, shape * height * (0.55 + 0.6 * rid) - smoothstep(0.7, 1.0, r) * 1400);
+      p.setY(k, shape * height * (0.68 + 0.42 * rid) - smoothstep(0.7, 1.0, r) * 1400);
     }
     g.computeVertexNormals();
     const nrm = g.attributes.normal;

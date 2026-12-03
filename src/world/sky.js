@@ -6,17 +6,17 @@ import { clamp, lerp, smoothstep } from '../util/math.js';
 const C = (h) => new THREE.Color(h);
 // keyframes by hour of day
 const KEYS = [
-  { h: 0.0, zen: 0x02060f, hor: 0x0b1830, sun: 0x9fb4e0, si: 0.42, sky: 0x2a4370, gnd: 0x0b1222, ai: 0.62, fog: 0x0c1628, exp: 1.25 },
+  { h: 0.0, zen: 0x02060f, hor: 0x0b1830, sun: 0x9fb4e0, si: 0.55, sky: 0x2e4a7c, gnd: 0x0b1222, ai: 0.62, fog: 0x0c1628, exp: 1.25 },
   { h: 5.2, zen: 0x050c1f, hor: 0x1a2747, sun: 0x9fb4e0, si: 0.36, sky: 0x2c3f6a, gnd: 0x0c1324, ai: 0.6, fog: 0x18233d, exp: 1.2 },
   { h: 6.6, zen: 0x24407a, hor: 0xe7a6b4, sun: 0xffb08a, si: 1.3, sky: 0x6f8fc8, gnd: 0x2c3553, ai: 0.75, fog: 0xa9a8c6, exp: 0.95 },
   { h: 8.2, zen: 0x2c6cd6, hor: 0xb8d2f0, sun: 0xffe3c4, si: 2.6, sky: 0x8fb4e8, gnd: 0x5b6577, ai: 0.8, fog: 0xbdd2ec, exp: 0.82 },
   { h: 11.5, zen: 0x1c5fd6, hor: 0xa9cbf2, sun: 0xfff6ea, si: 3.3, sky: 0x95bdf2, gnd: 0x6b7385, ai: 0.85, fog: 0xc1d8f2, exp: 0.72 },
   { h: 15.5, zen: 0x2462cc, hor: 0xb3cdec, sun: 0xfff0dc, si: 3.0, sky: 0x92b6e8, gnd: 0x666c7c, ai: 0.82, fog: 0xc2d4ea, exp: 0.75 },
-  { h: 17.3, zen: 0x3462b0, hor: 0xf6c48c, sun: 0xffb466, si: 2.5, sky: 0x88a4d4, gnd: 0x5d5560, ai: 0.72, fog: 0xe2c6a6, exp: 0.8 },
+  { h: 17.3, zen: 0x3462b0, hor: 0xf6c48c, sun: 0xffb874, si: 2.6, sky: 0x93a8cc, gnd: 0x6b5d55, ai: 0.85, fog: 0xe2c6a6, exp: 0.8 },
   { h: 18.6, zen: 0x2a3d78, hor: 0xf08a6a, sun: 0xff6a3c, si: 1.4, sky: 0x6c7cb4, gnd: 0x3c3448, ai: 0.7, fog: 0xc58a86, exp: 0.95 },
   { h: 19.6, zen: 0x101c42, hor: 0x5a5a86, sun: 0x9fb4e0, si: 0.3, sky: 0x3c5084, gnd: 0x161a2c, ai: 0.62, fog: 0x3a4062, exp: 1.15 },
-  { h: 21.0, zen: 0x030916, hor: 0x0e1c36, sun: 0x9fb4e0, si: 0.42, sky: 0x2a4370, gnd: 0x0b1222, ai: 0.62, fog: 0x0e1a2e, exp: 1.25 },
-  { h: 24.0, zen: 0x02060f, hor: 0x0b1830, sun: 0x9fb4e0, si: 0.42, sky: 0x2a4370, gnd: 0x0b1222, ai: 0.62, fog: 0x0c1628, exp: 1.25 },
+  { h: 21.0, zen: 0x030916, hor: 0x0e1c36, sun: 0x9fb4e0, si: 0.55, sky: 0x2e4a7c, gnd: 0x0b1222, ai: 0.62, fog: 0x0e1a2e, exp: 1.25 },
+  { h: 24.0, zen: 0x02060f, hor: 0x0b1830, sun: 0x9fb4e0, si: 0.55, sky: 0x2e4a7c, gnd: 0x0b1222, ai: 0.62, fog: 0x0c1628, exp: 1.25 },
 ];
 
 const VERT = `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
