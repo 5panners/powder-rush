@@ -222,6 +222,13 @@ export function buildPeaks(track, noise, rand) {
   const span = Math.max(track.nx, track.nz) * track.cell;
   const baseY = track.yc(track.L) - 200;
   const count = 34;
+  const minGround = (x, z, r) => {
+    const i0 = Math.max(0, Math.floor((x - r - track.x0) / track.cell)), i1 = Math.min(track.nx - 1, Math.ceil((x + r - track.x0) / track.cell));
+    const j0 = Math.max(0, Math.floor((z - r - track.z0) / track.cell)), j1 = Math.min(track.nz - 1, Math.ceil((z + r - track.z0) / track.cell));
+    let m = Infinity;
+    for (let j = j0; j <= j1; j += 2) for (let i = i0; i <= i1; i += 2) m = Math.min(m, track.H[j * track.nx + i]);
+    return m;
+  };
   for (let n = 0; n < count; n++) {
     const ang = (n / count) * Math.PI * 2 + rand() * 0.15;
     const rad = span * 0.55 + 1600 + rand() * 3200;
@@ -230,6 +237,12 @@ export function buildPeaks(track, noise, rand) {
     const g = new THREE.PlaneGeometry(size, size, seg, seg); g.rotateX(-Math.PI / 2);
     const p = g.attributes.position, col = new Float32Array(p.count * 3);
     const ox = rand() * 100, oz = rand() * 100;
+    // place first, so vertices over the playable terrain can be kept under it
+    const px = cx + Math.sin(ang) * rad, pz = cz + Math.cos(ang) * rad;
+    const py = baseY + (rand() - 0.3) * 300 + clamp((cz - (cz + Math.cos(ang) * rad)) * 0.12, -500, 700);
+    const rot = rand() * 6.28, cr = Math.cos(rot), sr = Math.sin(rot);
+    const spacing = (size / seg) * 1.05;
+    const x0 = track.x0 + track.cell, x1 = track.x0 + (track.nx - 2) * track.cell, z0 = track.z0 + track.cell, z1 = track.z0 + (track.nz - 2) * track.cell;
     for (let k = 0; k < p.count; k++) {
       const x = p.getX(k) / size, z = p.getZ(k) / size;
       const r = Math.hypot(x, z) * 2;
@@ -237,7 +250,15 @@ export function buildPeaks(track, noise, rand) {
       let rid = 0, a = 1, f = 1.6, w = 1;
       for (let o = 0; o < 6; o++) { let v = 1 - Math.abs(noise(x * f + ox, z * f + oz)); v *= v * w; w = Math.min(1, v * 1.7); rid += v * a; a *= 0.5; f *= 2.05; }
       // the square's flat rim dives out of sight so it never reads as a grey slab on the horizon
-      p.setY(k, shape * height * (0.68 + 0.42 * rid) - smoothstep(0.7, 1.0, r) * 1400);
+      let y = shape * height * (0.68 + 0.42 * rid) - smoothstep(0.7, 1.0, r) * 1400;
+      const wx = px + p.getX(k) * cr + p.getZ(k) * sr, wz = pz - p.getX(k) * sr + p.getZ(k) * cr;
+      // over the playable terrain the peak stays under the ground; outside it, it may only rise
+      // gradually from the terrain's edge, so it continues the valley instead of walling it off
+      // (the lowest ground within one vertex spacing, so no triangle can cut through a valley between vertices)
+      const ex = clamp(wx, x0, x1), ez = clamp(wz, z0, z1);
+      const out = Math.hypot(wx - ex, wz - ez);
+      if (out < 2000) y = Math.min(y, minGround(ex, ez, spacing) - 40 + out * 0.75 - py);
+      p.setY(k, y);
     }
     g.computeVertexNormals();
     const nrm = g.attributes.normal;
@@ -249,8 +270,8 @@ export function buildPeaks(track, noise, rand) {
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const m = new THREE.Mesh(g, mat);
-    m.position.set(cx + Math.sin(ang) * rad, baseY + (rand() - 0.3) * 300 + clamp((cz - (cz + Math.cos(ang) * rad)) * 0.12, -500, 700), cz + Math.cos(ang) * rad);
-    m.rotation.y = rand() * 6.28;
+    m.position.set(px, py, pz);
+    m.rotation.y = rot;
     group.add(m);
   }
   return group;
