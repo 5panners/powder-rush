@@ -163,6 +163,7 @@ export class Props {
     this.rand = mulberry32(track.def.seed + 999);
     this.nightLights = [];   // emissive materials that glow at night
     this.animated = [];
+    this.proxies = [];       // simple stand-ins drawn into the shadow map in place of detailed meshes
     this.treeHash = new Map();
     // resort furniture and screens go in first so trees and rocks leave room for them
     this.village = new Village(track, this.group);
@@ -230,6 +231,7 @@ export class Props {
       count++;
     }
     this.treeChunks = [];
+    const shadowMat = new THREE.MeshStandardMaterial({ vertexColors: true });
     // near: a detailed mesh per variant; far: one low mesh per chunk, the variants told apart by instance colour
     const lowGeo = treeLowGeometry([0.075, 0.133, 0.123]), shades = [[1, 1, 1], [1.12, 1.1, 0.98], [0.88, 0.92, 1.02]].map((c) => new THREE.Color(...c));
     for (const lists of byChunk.values()) {
@@ -242,6 +244,7 @@ export class Props {
         list.forEach((mm, i) => { hi.setMatrixAt(i, mm); lo.setMatrixAt(k, mm); lo.setColorAt(k, shades[gi]); k++; });
         hi.castShadow = true; hi.receiveShadow = true; hi.computeBoundingSphere();
         this.group.add(hi); his.push(hi);
+        this.proxies.push({ mesh: hi, geometry: lowGeo, material: shadowMat });
       });
       lo.receiveShadow = true; lo.computeBoundingSphere(); this.group.add(lo);
       const c = lo.boundingSphere.center;
@@ -297,6 +300,8 @@ export class Props {
     }
     im.count = c; im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere();
     this.group.add(im);
+    const rough = new THREE.IcosahedronGeometry(1, 0); rough.scale(1.1, 0.72, 1);
+    this.proxies.push({ mesh: im, geometry: rough, material: new THREE.MeshStandardMaterial() });
   }
 
   // orange/blue piste marker poles along both edges, lit at night
@@ -537,11 +542,19 @@ export class Props {
 
   setNight(n) { for (const l of this.nightLights) l.mat.emissiveIntensity = l.day + (l.night - l.day) * n; this.balloons.setNight(n); this.screens.setNight(n); }
 
+  // called around the shadow pass: put the stand-ins on, then take them off again
+  shadowStandIns(on) {
+    for (const p of this.proxies) {
+      if (on) { p.full = p.mesh.geometry; p.fullMat = p.mesh.material; p.mesh.geometry = p.geometry; p.mesh.material = p.material; }
+      else { p.mesh.geometry = p.full; p.mesh.material = p.fullMat; }
+    }
+  }
+
   // tree LOD: full trees near the camera, low trees beyond, nothing past the draw distance
   updateTrees(cam, scale = 1) {
     const u = this.treeU; if (!u) return;
     u.uTreeCam.value.copy(cam);
-    u.uSwitch.value = 125 * Math.min(scale, 1.6); u.uFar.value = 1100 * scale;
+    u.uSwitch.value = 105 * Math.min(scale, 1.6); u.uFar.value = 1100 * scale;
     const sw = u.uSwitch.value + u.uBand.value, far = u.uFar.value;
     for (const c of this.treeChunks) {
       const d = Math.hypot(c.x - cam.x, c.z - cam.z);

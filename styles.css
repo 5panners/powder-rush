@@ -20,6 +20,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1424; col
 .hint { position: fixed; right: 3vw; bottom: 3vh; color: var(--mute); font-size: 13px; text-align: right; }
 .panel { background: rgba(8, 16, 32, 0.72); border: 1px solid var(--line); border-radius: 18px; padding: 22px 26px; width: min(760px, 94vw); max-height: 92vh; overflow: auto; backdrop-filter: blur(14px); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4); }
 .panel.wide { width: min(1100px, 96vw); }
+#settings .panel > .btn.primary:last-child { position: sticky; bottom: -22px; display: block; width: 100%; margin-top: 10px; background: #1b4a6b; }
 /* rider select: panel docked left, the rider stands in the open space on the right */
 .screen.side { padding: 3vh 2vw; }
 .screen.side .panel.wide { width: clamp(420px, 56vw, 760px); max-height: 94vh; padding: 18px 20px; }
@@ -104,6 +105,7 @@ th { color: var(--mute); font-weight: 600; }
 @keyframes flash { 0% { opacity: 0; transform: translate(-50%, -50%) scale(1.5); } 15% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; } }
 #warn { position: absolute; left: 50%; top: 14%; transform: translateX(-50%); color: #ffb24f; font-size: 22px; }
 #feed { position: absolute; left: 3vw; top: 22vh; font-size: 14px; color: var(--mute); display: flex; flex-direction: column; gap: 4px; }
+#fps { position: absolute; right: 3vw; bottom: 1vh; font-size: 12px; color: var(--mute); font-weight: 600; font-variant-numeric: tabular-nums; }
 #netInfo { position: absolute; left: 3vw; bottom: 2vh; font-size: 12px; color: var(--mute); font-weight: 500; }
 #finishBanner { position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); text-align: center; }
 #finishBanner .big { font-size: 110px; font-style: italic; color: #ffe066; }

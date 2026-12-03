@@ -118,16 +118,18 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
   float dist = length(vViewPosition);
-  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0052 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
-  float tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
-  float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
+  vec4 cordT = texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08));   // sampled outside the branches so mip levels stay right
+  float cord = (cordT.r - 0.5) * 0.0052 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
+  float tracks = 0.0, rip = 0.0, grain = 0.0;
+  if (dist < 90.0 && vTrk.y > 0.001) tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
+  if (dist < 160.0 && vTrk.y < 0.999) rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
   float rk = gRk, rockH = gRockH;
-  float grain = (vnoise(vWPos.xz * 5.0) - 0.5) * 0.012 * (1.0 - smoothstep(6.0, 25.0, dist));
+  if (dist < 25.0) grain = (vnoise(vWPos.xz * 5.0) - 0.5) * 0.012 * (1.0 - smoothstep(6.0, 25.0, dist));
   float hb = cord - gCarve * 0.035 + tracks + rip * (1.0 - rk) + rockH + grain;
   normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-{
+if (length(vViewPosition) < 140.0) {   // glints have faded out beyond this
   vec3 cellp = floor(vWPos * 22.0);
   vec3 r = h33(cellp);
   float dist = length(vViewPosition);
@@ -138,7 +140,7 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - gRk);
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v6';
+  mat.customProgramCacheKey = () => 'snow-v7';
 }
 
 export class Terrain {

@@ -114,7 +114,7 @@ export class SkySystem {
     };
     const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false });
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(9000, 48, 24), mat);
-    this.dome.renderOrder = -10; this.dome.frustumCulled = false;
+    this.dome.renderOrder = 100;   // after the scenery (it sits at the far plane), so hidden sky is never shaded this.dome.frustumCulled = false;
     scene.add(this.dome);
 
     this.sun = new THREE.DirectionalLight(0xffffff, 3);

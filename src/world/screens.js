@@ -72,7 +72,7 @@ export class Screens {
     for (const x of [-width / 2 - 0.9, width / 2 + 0.9]) for (let k = 0; k < Math.max(2, Math.floor(height / 1.6)); k++) box(0.95, 0.75, 0.7, x, 0.5 + k * 0.82, 0, frame);
     g.add(face);
     group.add(g);
-    this.faces.push({ face, pos: new THREE.Vector3(p.x, ground + lift + height / 2, p.z), normal: new THREE.Vector3(Math.sin(g.rotation.y), 0, Math.cos(g.rotation.y)) });
+    this.faces.push({ face, radius: width * 0.6, pos: new THREE.Vector3(p.x, ground + lift + height / 2, p.z), normal: new THREE.Vector3(Math.sin(g.rotation.y), 0, Math.cos(g.rotation.y)) });
     this.keepOut.push([p.x, p.z, width / 2 + 3]);
   }
 
@@ -165,7 +165,10 @@ export class Screens {
     this.uniforms.uBright.value = 0.78 + this.night * 0.55;
     this.uniforms.uFog.value.copy(scene.fog.color); this.uniforms.uFogDensity.value = scene.fog.density;
     let visible = false;
+    const view = this.frustum || (this.frustum = new THREE.Frustum()), pv = this.pv || (this.pv = new THREE.Matrix4()), ball = this.ball || (this.ball = new THREE.Sphere());
+    view.setFromProjectionMatrix(pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     for (const f of this.faces) {
+      if (!view.intersectsSphere(ball.set(f.pos, f.radius))) continue;
       const dx = camera.position.x - f.pos.x, dy = camera.position.y - f.pos.y, dz = camera.position.z - f.pos.z;
       if (dx * dx + dy * dy + dz * dz < VIEW_DIST * VIEW_DIST && dx * f.normal.x + dz * f.normal.z > 0) { visible = true; break; }
     }

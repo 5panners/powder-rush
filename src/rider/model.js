@@ -170,6 +170,7 @@ export class RiderModel {
 
     // small pieces that vanish at a distance
     this.detail = [this.collar, this.hood, this.pack, nose, strap, gaiter, neckM];
+    for (const d of this.detail) if (d !== this.pack) d.traverse((o) => { o.castShadow = false; });   // too small to read in a shadow
     this.stance.add(...this.legs.map((l) => l.mesh), ...this.arms.map((l) => l.mesh), ...this.hands, this.torso.mesh, this.pelvisM, this.chest, this.head);
 
     this.pose = newPose();
@@ -192,6 +193,17 @@ export class RiderModel {
     for (const m of this.detail) m.visible = on;
   }
 
+  // distant riders skip the shadow pass altogether
+  setShadow(on) {
+    if (on === (this.shadowOn ?? true)) return;
+    this.shadowOn = on; this.applyShadow();
+  }
+
+  applyShadow() {
+    const cast = (this.shadowOn ?? true) && (this.fade ?? 1) > 0.02;
+    this.root.traverse((o) => { if (!o.isMesh) return; o.userData.cs ??= o.castShadow; o.castShadow = cast && o.userData.cs; });
+  }
+
   // fade out a rider that is right in front of the lens, so it never fills the screen
   setFade(a) {
     if (a === this.fade) return;
@@ -200,7 +212,7 @@ export class RiderModel {
     const see = a > 0.02, tr = a < 0.999;
     this.root.visible = see;
     for (const m of this.allMats) { if (m.alphaHash !== tr) { m.alphaHash = tr; m.needsUpdate = true; } m.opacity = a; } // dithered, so depth stays correct
-    this.root.traverse((o) => { if (!o.isMesh) return; o.userData.cs ??= o.castShadow; o.castShadow = see && o.userData.cs; });
+    this.applyShadow();
   }
 
   update(st, dt) {

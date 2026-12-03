@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { CopyShader } from 'three/addons/shaders/CopyShader.js';
@@ -26,11 +25,11 @@ import { mulberry32, fmtTime, ordinal, makeNoise2D, smoothstep } from './util/ma
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
   ultra: { pr: 2, msaa: 4, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
-  high: { pr: 1.5, msaa: 2, shadow: 2048, bloom: true, particles: 1, lod: 1 },
+  high: { pr: 1.5, pixels: 2.4e6, msaa: 2, shadow: 2048, bloom: true, particles: 1, lod: 1 },
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', fps: 0, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
 
 // Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
 // and grading never touch (and re-resolve) a multisampled image.
@@ -96,6 +95,8 @@ const GRADE = {
       c.rgb *= 1.0 - (0.22 + uNight * 0.12) * smoothstep(0.25, 1.05, dot(q, q) * 1.6);
       c.rgb += (h(vUv * 911.0 + fract(uTime) * 37.0) - 0.5) * 0.012 * (0.3 + t);
       gl_FragColor = c;
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }`,
 };
 
@@ -103,11 +104,21 @@ class App {
   constructor() {
     this.profile = this.loadProfile();
     this.canvas = $('c');
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene = new THREE.Scene();
+    // detailed trees and rocks cast their shadows from much simpler shapes
+    {
+      const sm = this.renderer.shadowMap, render = sm.render;
+      sm.render = (...args) => {
+        if (!sm.enabled || (!sm.autoUpdate && !sm.needsUpdate)) return render.apply(sm, args);
+        this.props?.shadowStandIns(true);
+        render.apply(sm, args);
+        this.props?.shadowStandIns(false);
+      };
+    }
     this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.25, 14000);
     this.shared = { uSunView: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uTime: { value: 0 } };
     this.sky = new SkySystem(this.scene, this.renderer, this.shared);
@@ -138,7 +149,6 @@ class App {
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(GRADE);
     this.composer.addPass(this.grade);
-    this.composer.addPass(new OutputPass());
     this.applyQuality();
     addEventListener('resize', () => this.resize());
     this.resize();
@@ -155,19 +165,26 @@ class App {
 
   applyQuality() {
     const q = (this.q = QUALITY[this.profile.quality] || QUALITY.high);
-    this.basePR = Math.min(devicePixelRatio, q.pr);
-    this.renderer.setPixelRatio(this.basePR * this.dynScale);
     this.renderer.shadowMap.enabled = q.shadow > 0;
+    const filter = this.profile.quality === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.type !== filter) {
+      this.renderer.shadowMap.type = filter;
+      this.scene.traverse((o) => { if (o.material) for (const mm of [].concat(o.material)) mm.needsUpdate = true; });
+    }
     this.sky.sun.castShadow = q.shadow > 0;
     if (q.shadow > 0 && this.sky.sun.shadow.mapSize.x !== q.shadow) { this.sky.sun.shadow.mapSize.set(q.shadow, q.shadow); this.sky.sun.shadow.map?.dispose(); this.sky.sun.shadow.map = null; }
     this.bloom.enabled = q.bloom;
-    this.scenePass.setSamples(q.msaa);
+    this.scenePass.setSamples(this.profile.aa === 'auto' ? q.msaa : +this.profile.aa);
+    if (this.profile.res !== 'auto') this.dynScale = +this.profile.res;
     if (this.particles) { this.scene.remove(this.particles.snow.points, this.particles.glow.points, this.particles.fall); }
     this.particles = new Particles(this.scene, q.particles);
     this.resize();
   }
   resize() {
     const w = innerWidth, h = innerHeight;
+    // the preset's sharpness, held within its pixel budget on big or high-density windows
+    this.basePR = Math.min(devicePixelRatio, this.q.pr, this.q.pixels ? Math.max(1, Math.sqrt(this.q.pixels / (w * h))) : this.q.pr);
+    this.renderer.setPixelRatio(this.basePR * this.dynScale);
     this.renderer.setSize(w, h, false); this.composer.setSize(w, h);
     this.composer.setPixelRatio?.(this.renderer.getPixelRatio());
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
@@ -181,7 +198,7 @@ class App {
     const def = TRACKS.find((t) => t.id === id) || TRACKS[0];
     $('loading').classList.remove('hidden'); $('loadMsg').textContent = `Building ${def.name}…`;
     await new Promise((r) => setTimeout(r, 30));
-    if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); this.world.props.screens.dispose(); }
+    if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); for (const p of this.world.props.proxies) p.geometry.dispose(); this.world.props.screens.dispose(); }
     const t0 = performance.now();
     const track = new Track(def);
     const terrain = new Terrain(track, this.shared);
@@ -254,6 +271,10 @@ class App {
     // settings
     const bind = (id, get, set) => { const el = $(id); el.value = get(); el.onchange = el.oninput = () => { set(el.value); this.saveProfile(); }; };
     bind('qualSel', () => this.profile.quality, (v) => { this.profile.quality = v; this.dynScale = 1; this.applyQuality(); });
+    bind('aaSel', () => String(this.profile.aa), (v) => { this.profile.aa = v; this.applyQuality(); });
+    bind('resSel', () => String(this.profile.res), (v) => { this.profile.res = v; this.dynScale = 1; this.applyQuality(); });
+    bind('fpsSel', () => String(this.profile.fps), (v) => { this.profile.fps = +v; $('fps').classList.toggle('hidden', !+v); });
+    $('fps').classList.toggle('hidden', !this.profile.fps);
     bind('shadowSel', () => String(this.profile.shadowDist), (v) => { this.profile.shadowDist = +v; this.sky.setShadowDistance(+v); });
     bind('treeSel', () => String(this.profile.treeDist), (v) => { this.profile.treeDist = +v; });
     bind('auroraSel', () => String(this.profile.aurora), (v) => { this.profile.aurora = +v; this.sky.setAurora(+v); });
@@ -518,7 +539,8 @@ class App {
           const dx = r.st.x - cp.x, dy = r.st.y + 0.9 - cp.y, dz = r.st.z - cp.z;
           const dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
           r.model.setFade(smoothstep(1.3, 2.3, dd)); // a short band, so the dither is rarely seen
-          r.model.setDetail(dd < 30);
+          r.model.setDetail(dd < 25);
+          r.model.setShadow(dd < 40);
         }
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
         this.hud.update(race, this.camera);
@@ -572,15 +594,21 @@ class App {
     u.uSpeed.value += (target - u.uSpeed.value) * (1 - Math.exp(-4 * dt));
   }
 
-  // dynamic resolution keeps the frame rate inside the chosen tier
+  // dynamic resolution keeps the frame rate inside the chosen tier. A 60 Hz screen never reports frames
+  // faster than 16.7 ms, so it steps back up whenever frames keep pace, and waits longer after each setback.
   adaptResolution(dt) {
     this.frameAvg = this.frameAvg * 0.95 + dt * 1000 * 0.05;
     this.adaptT = (this.adaptT || 0) + dt;
     if (this.adaptT < 2) return;
     this.adaptT = 0;
+    if (this.profile.fps) $('fps').textContent = `${Math.round(1000 / this.frameAvg)} fps · ${Math.round(this.dynScale * 100)}%`;
+    if (this.profile.res !== 'auto') return;
     let s = this.dynScale;
-    if (this.frameAvg > 21 && s > 0.6) s -= 0.1; else if (this.frameAvg < 14 && s < 1) s += 0.05;
-    if (s !== this.dynScale) { this.dynScale = Math.round(s * 100) / 100; this.renderer.setPixelRatio(this.basePR * this.dynScale); this.resize(); }
+    this.upWait = Math.max(0, (this.upWait || 0) - 2);
+    if (this.frameAvg > 21 && s > 0.6) { s -= 0.1; this.upBackoff = Math.min(120, (this.upBackoff || 5) * 2); this.upWait = this.upBackoff; }
+    else if (this.frameAvg < 17.6 && s < 1 && !this.upWait) s += 0.05;
+    s = Math.round(Math.max(0.6, Math.min(1, s)) * 100) / 100;
+    if (s !== this.dynScale) { this.dynScale = s; this.renderer.setPixelRatio(this.basePR * s); this.resize(); }
   }
 }
 

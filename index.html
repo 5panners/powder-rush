@@ -102,6 +102,9 @@
         <label>Shadow distance <select id="shadowSel"><option value="35">Near</option><option value="60">Medium</option><option value="100">Far</option><option value="160">Very far</option></select></label>
         <label>Tree distance <select id="treeSel"><option value="0.6">Near</option><option value="1">Medium</option><option value="1.5">Far</option><option value="2.2">Very far</option></select></label>
         <label>Aurora <select id="auroraSel"><option value="0">Off</option><option value="0.6">Calm</option><option value="1" selected>Bright</option><option value="1.6">Storm</option></select></label></div>
+      <div class="row"><label>Anti-aliasing <select id="aaSel"><option value="auto">Auto (from Graphics)</option><option value="0">Off</option><option value="2">2x MSAA</option><option value="4">4x MSAA</option></select></label>
+        <label>Resolution <select id="resSel"><option value="auto">Auto (keeps it smooth)</option><option value="1">100%</option><option value="0.85">85%</option><option value="0.7">70%</option><option value="0.55">55%</option></select></label>
+        <label>Frame rate <select id="fpsSel"><option value="0">Hidden</option><option value="1">Show</option></select></label></div>
       <div class="row"><label>Master <input type="range" id="volMaster" min="0" max="1" step="0.05" /></label><label>Music <input type="range" id="volMusic" min="0" max="1" step="0.05" /></label></div>
       <div class="row"><label>Effects <input type="range" id="volSfx" min="0" max="1" step="0.05" /></label><label>Commentator <input type="range" id="volVoice" min="0" max="1" step="0.05" /></label></div>
       <div class="row"><label>Speed <select id="unitSel"><option value="kmh">km/h</option><option value="mph">mph</option></select></label><label>Rumble <select id="rumbleSel"><option value="1">On</option><option value="0.5">Low</option><option value="0">Off</option></select></label><label>HUD <select id="hudSel"><option value="full">Full</option><option value="minimal">Minimal</option></select></label></div>
@@ -158,6 +161,7 @@
     <div id="warn"></div>
     <div id="feed"></div>
     <div id="netInfo"></div>
+    <div id="fps" class="hidden"></div>
     <div id="finishBanner" class="hidden"><div class="big"></div><div class="small"></div></div>
   </div>
 
