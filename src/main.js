@@ -5,6 +5,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import { RIDERS, BOARDS, TRACKS, TOD_PRESETS, WEATHER, MAX_PLAYERS } from './config.js';
 import { Track } from './world/track.js';
 import { Terrain, buildPeaks } from './world/terrain.js';
@@ -29,6 +31,24 @@ const QUALITY = {
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
 const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+
+// Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
+// and grading never touch (and re-resolve) a multisampled image.
+class MSAARenderPass extends Pass {
+  constructor(scene, camera) {
+    super();
+    this.scene = scene; this.camera = camera; this.needsSwap = false;
+    this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    this.quad = new FullScreenQuad(new THREE.ShaderMaterial({ ...CopyShader, uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms), depthTest: false, depthWrite: false }));
+  }
+  setSamples(n) { if (this.rt.samples !== n) { this.rt.samples = n; this.rt.dispose(); } }
+  setSize(w, h) { this.rt.setSize(w, h); }
+  render(renderer, writeBuffer, readBuffer) {
+    renderer.setRenderTarget(this.rt); renderer.clear(); renderer.render(this.scene, this.camera);
+    this.quad.material.uniforms.tDiffuse.value = this.rt.texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer); this.quad.render(renderer);
+  }
+}
 
 // Colour grade on the HDR image before tone mapping: cool shadows, warm highlights, a touch more
 // saturation, a soft vignette, and fine grain that hides banding in the sky gradients.
@@ -102,10 +122,12 @@ class App {
     this.world = null; this.race = null; this.net = null; this.paused = false;
     this.time = 0; this.frameAvg = 16; this.dynScale = 1;
     // HDR targets with 4x MSAA: the composer would otherwise lose the canvas's antialiasing
-    const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+    const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType });
     this.composer = new EffectComposer(this.renderer, rt);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.scenePass = new MSAARenderPass(this.scene, this.camera);
+    this.composer.addPass(this.scenePass);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.55, 2.4);
+    { const set = this.bloom.setSize.bind(this.bloom); this.bloom.setSize = (w, h) => set(Math.max(1, w >> 1), Math.max(1, h >> 1)); } // soft glow doesn't need full resolution
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(GRADE);
     this.composer.addPass(this.grade);
@@ -132,7 +154,7 @@ class App {
     this.sky.sun.castShadow = q.shadow > 0;
     if (q.shadow > 0 && this.sky.sun.shadow.mapSize.x !== q.shadow) { this.sky.sun.shadow.mapSize.set(q.shadow, q.shadow); this.sky.sun.shadow.map?.dispose(); this.sky.sun.shadow.map = null; }
     this.bloom.enabled = q.bloom;
-    for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) if (t.samples !== q.msaa) { t.samples = q.msaa; t.dispose(); }
+    this.scenePass.setSamples(q.msaa);
     if (this.particles) { this.scene.remove(this.particles.snow.points, this.particles.glow.points, this.particles.fall); }
     this.particles = new Particles(this.scene, q.particles);
     this.resize();
@@ -485,7 +507,9 @@ class App {
         for (const r of race.riders) {
           if (r === L) continue;
           const dx = r.st.x - cp.x, dy = r.st.y + 0.9 - cp.y, dz = r.st.z - cp.z;
-          r.model.setFade(smoothstep(1.6, 3.6, Math.sqrt(dx * dx + dy * dy + dz * dz)));
+          const dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          r.model.setFade(smoothstep(1.6, 3.6, dd));
+          r.model.setDetail(dd < 30);
         }
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
         this.hud.update(race, this.camera);

@@ -71,7 +71,7 @@ void main(){
   // high cirrus: thin, wind-stretched wisps that catch the sun even in clear weather
   if (y > 0.0) {
     vec2 cp = v.xz / (y + 0.12) * 0.55 + vec2(uTime * 0.004, 0.0);
-    float ci = fbm(vec2(cp.x * 0.5, cp.y * 3.2) + fbm(cp * 1.3) * 1.6);
+    float ci = fbm(vec2(cp.x * 0.5, cp.y * 3.2) + fbm3(cp * 1.3) * 1.6);
     float cir = smoothstep(0.56, 0.86, ci) * (0.3 + 0.35 * uCloud) * smoothstep(0.03, 0.3, y) * (1.0 - uNight * 0.75);
     vec3 cic = mix(uCloudLit, vec3(1.0), 0.35) + uSunCol * pow(max(mu, 0.), 6.) * 0.7 * uSunVis;
     col = mix(col, cic, cir * 0.55);

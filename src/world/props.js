@@ -486,7 +486,7 @@ export class Props {
   updateTrees(cam, scale = 1) {
     const u = this.treeU; if (!u) return;
     u.uTreeCam.value.copy(cam);
-    u.uSwitch.value = 170 * Math.min(scale, 1.6); u.uFar.value = 1100 * scale;
+    u.uSwitch.value = 125 * Math.min(scale, 1.6); u.uFar.value = 1100 * scale;
     const sw = u.uSwitch.value + u.uBand.value, far = u.uFar.value;
     for (const c of this.treeChunks) {
       const d = Math.hypot(c.x - cam.x, c.z - cam.z);

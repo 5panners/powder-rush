@@ -38,6 +38,10 @@ vec3 h33(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p, p.yxz+33.33)
 float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
 // band-limited fbm: each octave fades out once it gets finer than a pixel, so distant rock doesn't shimmer
+float fbmF(vec2 p, float oct, float fw){ float a = 0.5, s = 0.0, f = 1.0;
+  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+// rock values are worked out once per pixel (in the colour step) and reused by the bump and glint steps
+float gRk = 0.0, gRockH = 0.0;
 float fbm4(vec2 p, float oct){ float fw = length(fwidth(p)); float a = 0.5, s = 0.0, f = 1.0;
   for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
 // rock is projected onto the plane it faces, so cliffs get detail instead of stretched streaks
@@ -58,17 +62,22 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   // exposed rock: layered granite with darker cracks, snow clinging to ledges
   vec2 ruv = rockUV();
   float dist0 = length(vViewPosition);
-  float rn = fbm4(ruv * 0.045, 4.0);
+  float rfw = length(fwidth(ruv)); // footprint taken outside the branch, so skipping flat piste is safe
+  if (vTrk.y < 0.995 && vWN.y < 0.9) {
+  float rn = fbmF(ruv * 0.045, 4.0, rfw * 0.045);
   float rk = rockMask(rn);
-  {
+  gRk = rk;
+  if (rk > 0.002) {
+    gRockH = (fbmF(ruv * 0.12, 5.0, rfw * 0.12) * 1.4 + fbmF(ruv * 0.6, 3.0, rfw * 0.6) * 0.35) * rk;
     float ao = clamp(vColor.g / 0.9, 0.5, 1.1);
-    float sfw = length(fwidth(vWPos.y * 0.55 + rn * 7.0));
+    float sfw = rfw * 0.55;
     float strata = 0.5 + 0.5 * sin(vWPos.y * 0.55 + rn * 7.0 + vnoise(ruv * 0.02) * 4.0) * (1.0 - smoothstep(0.6, 1.6, sfw));
-    float fine = fbm4(ruv * 0.35, 4.0);
+    float fine = fbmF(ruv * 0.35, 4.0, rfw * 0.35);
     vec3 rc = mix(vec3(0.20, 0.19, 0.19), vec3(0.42, 0.39, 0.36), strata * 0.32 + fine * 0.7);
     rc = mix(rc, vec3(0.33, 0.27, 0.22), smoothstep(0.55, 0.8, vnoise(ruv * 0.012)) * 0.45);
     rc *= 0.7 + 0.45 * smoothstep(0.25, 0.7, fine);
     diffuseColor.rgb = mix(diffuseColor.rgb, rc * ao, rk);
+  }
   }
 }`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
@@ -88,9 +97,7 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0032 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
   float tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
   float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
-  vec2 ruv = rockUV();
-  float rk = rockMask(fbm4(ruv * 0.045, 4.0));
-  float rockH = (fbm4(ruv * 0.12, 5.0) * 1.4 + fbm4(ruv * 0.6, 3.0) * 0.35) * rk; // derivatives need uniform flow, so no branch
+  float rk = gRk, rockH = gRockH;
   float grain = (vnoise(vWPos.xz * 5.0) - 0.5) * 0.012 * (1.0 - smoothstep(6.0, 25.0, dist));
   float hb = cord + tracks + rip * (1.0 - rk) + rockH + grain;
   normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
@@ -104,10 +111,10 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   vec3 H = normalize(uSunView + normalize(-vViewPosition));
   float gl = pow(max(dot(fN, H), 0.0), 800.0) * step(0.55, r.x);
   float fade = 1.0 - smoothstep(20.0, 140.0, dist);
-  totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - rockMask(fbm4(rockUV() * 0.045, 4.0)));
+  totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - gRk);
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v4';
+  mat.customProgramCacheKey = () => 'snow-v5';
 }
 
 export class Terrain {
