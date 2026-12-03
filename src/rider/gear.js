@@ -56,35 +56,44 @@ export function jacketTexture(c) {
   return tex(cv);
 }
 
-// Sleeves: v runs shoulder (0) to cuff (1) for upper arms reversed per placement; keep it symmetric.
-export function sleeveTexture(c) {
-  const W = 128, H = 256, [cv, x] = canvas(W, H);
+// Limb textures run the whole limb: canvas top = shoulder / hip, bottom = cuff. u = 0.5 faces outward.
+export function armTexture(c) {
+  const W = 256, H = 512, [cv, x] = canvas(W, H);
+  const dark = c.neon ? '#15151a' : shade(c.jacket, 0.62), acc = hex(c.accent);
   x.fillStyle = hex(c.jacket); x.fillRect(0, 0, W, H);
-  x.fillStyle = c.neon ? '#15151a' : shade(c.jacket, 0.62); x.fillRect(0, 0, W, H * 0.18); x.fillRect(0, H * 0.82, W, H * 0.18);
-  x.fillStyle = hex(c.accent); x.fillRect(0, H * 0.18, W, 4); x.fillRect(W * 0.46, 0, W * 0.08, H);
-  x.strokeStyle = 'rgba(0,0,0,0.25)'; x.lineWidth = 2; x.beginPath(); x.moveTo(W * 0.1, 0); x.lineTo(W * 0.1, H); x.stroke();
+  x.fillStyle = dark; x.fillRect(0, 0, W, H * 0.17);                    // yoke carries on from the torso
+  x.fillStyle = acc; x.fillRect(0, H * 0.17, W, 6);
+  x.fillStyle = dark; x.fillRect(0, H * 0.84, W, H * 0.16);              // cuff
+  x.fillStyle = acc; x.fillRect(W * 0.47, H * 0.2, W * 0.06, H * 0.62);  // outer stripe
+  x.strokeStyle = 'rgba(0,0,0,0.3)'; x.lineWidth = 3;
+  for (const u of [0.12, 0.88]) { x.beginPath(); x.moveTo(u * W, 0); x.lineTo(u * W, H); x.stroke(); }
+  x.beginPath(); x.moveTo(0, H * 0.84); x.lineTo(W, H * 0.84); x.stroke();
+  x.fillStyle = '#17171b'; x.fillRect(W * 0.34, H * 0.9, W * 0.32, H * 0.035);      // cuff tab
+  x.fillStyle = 'rgba(255,255,255,0.85)'; x.fillRect(W * 0.4, H * 0.27, W * 0.2, W * 0.12); // shoulder patch
+  x.fillStyle = dark; x.font = 'bold 22px system-ui'; x.fillText('PR', W * 0.44, H * 0.27 + 23);
   speckle(x, W, H, 10);
   return tex(cv);
 }
 
-export function pantsTexture(c, shin) {
-  const W = 128, H = 256, [cv, x] = canvas(W, H);
-  const base = hex(c.pants);
-  x.fillStyle = base; x.fillRect(0, 0, W, H);
-  x.strokeStyle = 'rgba(0,0,0,0.32)'; x.lineWidth = 2;
+export function legTexture(c) {
+  const W = 256, H = 512, [cv, x] = canvas(W, H);
+  x.fillStyle = hex(c.pants); x.fillRect(0, 0, W, H);
+  x.strokeStyle = 'rgba(0,0,0,0.32)'; x.lineWidth = 3;
   for (const u of [0.25, 0.75]) { x.beginPath(); x.moveTo(u * W, 0); x.lineTo(u * W, H); x.stroke(); }
-  if (!shin) {
-    // cargo pocket with flap and snap
-    x.fillStyle = shade(c.pants, 0.82); x.fillRect(W * 0.32, H * 0.3, W * 0.36, H * 0.34);
-    x.fillStyle = shade(c.pants, 0.7); x.fillRect(W * 0.3, H * 0.27, W * 0.4, H * 0.07);
-    x.fillStyle = '#d8d8d8'; x.beginPath(); x.arc(W * 0.5, H * 0.31, 3, 0, 7); x.fill();
-  } else {
-    // articulated knee darts at the top, gaiter cuff and reinforced scuff guard at the bottom
-    x.strokeStyle = 'rgba(0,0,0,0.35)';
-    for (let i = 0; i < 3; i++) { x.beginPath(); x.moveTo(W * 0.3, H * (0.06 + i * 0.04)); x.lineTo(W * 0.7, H * (0.1 + i * 0.04)); x.stroke(); }
-    x.fillStyle = shade(c.pants, 0.6); x.fillRect(0, H * 0.84, W, H * 0.16);
-    x.fillStyle = hex(c.accent); x.fillRect(0, H * 0.83, W, 3);
-  }
+  // cargo pocket with flap and snap
+  x.fillStyle = shade(c.pants, 0.82); x.fillRect(W * 0.36, H * 0.18, W * 0.28, H * 0.17);
+  x.fillStyle = shade(c.pants, 0.68); x.fillRect(W * 0.35, H * 0.165, W * 0.3, H * 0.035);
+  x.fillStyle = '#d8d8d8'; x.beginPath(); x.arc(W * 0.5, H * 0.182, 4, 0, 7); x.fill();
+  // thigh vent zip
+  x.strokeStyle = '#15151a'; x.lineWidth = 5; x.beginPath(); x.moveTo(W * 0.68, H * 0.12); x.lineTo(W * 0.68, H * 0.34); x.stroke();
+  // articulated knee: darker panel with darts
+  x.fillStyle = shade(c.pants, 0.86); x.fillRect(0, H * 0.43, W, H * 0.14);
+  x.strokeStyle = 'rgba(0,0,0,0.35)'; x.lineWidth = 2;
+  for (let i = 0; i < 4; i++) { x.beginPath(); x.moveTo(0, H * (0.45 + i * 0.03)); x.bezierCurveTo(W * 0.3, H * (0.47 + i * 0.03), W * 0.7, H * (0.43 + i * 0.03), W, H * (0.45 + i * 0.03)); x.stroke(); }
+  // scuff guard and accent line above the boot
+  x.fillStyle = shade(c.pants, 0.58); x.fillRect(0, H * 0.86, W, H * 0.14);
+  x.fillStyle = hex(c.accent); x.fillRect(0, H * 0.85, W, 6);
+  x.fillStyle = 'rgba(255,255,255,0.7)'; x.font = 'bold italic 20px system-ui'; x.fillText('POWDER', W * 0.34, H * 0.8);
   speckle(x, W, H, 12);
   return tex(cv);
 }

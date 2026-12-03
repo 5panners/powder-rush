@@ -211,6 +211,7 @@ function stepGround(st, inp, world, dt, speed) {
   } else st.onPad = false;
 
   // ground tricks: nose/tail press keeps a combo alive
+  st.press = Math.abs(inp.pitch) > 0.6 && !tuck && speed > 5 && !inp.jump ? (inp.pitch > 0 ? 1 : -1) : 0;
   if (Math.abs(inp.pitch) > 0.6 && !tuck && speed > 5 && !inp.jump) {
     st.pressT += dt;
     if (st.pressT > 0.5 && st.combo > 0) st.comboGrace = Math.max(st.comboGrace, 0.4);
@@ -287,9 +288,11 @@ function stepAir(st, inp, world, dt, speed) {
     const gi = inp.grab & 1 ? 0 : inp.grab & 2 ? 1 : inp.grab & 4 ? 2 : 3;
     if (st.grab !== gi) st.grabT = 0;
     st.grab = gi; st.grabT += dt; st.grabMax = Math.max(st.grabMax, st.grabT); st.grabId = gi;
-    if (inp.tweak || Math.abs(inp.rx) > 0.5 || Math.abs(inp.ry) > 0.5) st.tweakT = (st.tweakT || 0) + dt;
+    st.tweaking = !!(inp.tweak || Math.abs(inp.rx) > 0.5 || Math.abs(inp.ry) > 0.5);
+    if (st.tweaking) st.tweakT = (st.tweakT || 0) + dt;
     if ((inp.grab & 3) === 3 && st.sigArmed) st.sigT += dt;
-  } else st.grab = -1;
+  } else { st.grab = -1; st.tweaking = false; }
+  st.sigPose = st.sigArmed && st.grab >= 0 && (inp.grab & 3) === 3;
   st.crouch = lerp(st.crouch, st.grab >= 0 ? 1 : 0.45, 1 - Math.exp(-10 * dt));
   st.edge = lerp(st.edge, 0, 1 - Math.exp(-4 * dt));
 

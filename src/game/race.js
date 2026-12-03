@@ -22,13 +22,15 @@ export function makeStats(riderId, boardId) {
 
 function pack(st) {
   const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
-  const flags = (st.boosting ? 1 : 0) | (st.switch ? 2 : 0) | (st.tuck ? 4 : 0) | (st.superT > 0 ? 8 : 0) | (st.respawned ? 16 : 0);
+  const flags = (st.boosting ? 1 : 0) | (st.switch ? 2 : 0) | (st.tuck ? 4 : 0) | (st.superT > 0 ? 8 : 0) | (st.respawned ? 16 : 0)
+    | (st.tweaking ? 32 : 0) | (st.sigPose ? 64 : 0) | (st.press > 0 ? 128 : 0) | (st.press < 0 ? 256 : 0) | (st.finished ? 512 : 0);
   return [r2(st.x), r2(st.y), r2(st.z), r2(st.vx), r2(st.vy), r2(st.vz), r3(st.yaw), r3(st.pitch), r3(st.roll), r2(st.edge), r2(st.crouch),
     MODES.indexOf(st.mode), st.grab, flags, r2(st.s), r2(st.d), st.score | 0, Math.round(st.boost), r2(st.spinVel || 0), r2(st.nx), r2(st.ny), r2(st.nz)];
 }
 function unpackInto(st, a) {
   st.x = a[0]; st.y = a[1]; st.z = a[2]; st.vx = a[3]; st.vy = a[4]; st.vz = a[5]; st.yaw = a[6]; st.pitch = a[7]; st.roll = a[8]; st.edge = a[9]; st.crouch = a[10];
   st.mode = MODES[a[11]] || 'ground'; st.grab = a[12]; st.boosting = !!(a[13] & 1); st.switch = !!(a[13] & 2); st.tuck = !!(a[13] & 4); st.superT = a[13] & 8 ? 1 : 0;
+  st.tweaking = !!(a[13] & 32); st.sigPose = !!(a[13] & 64); st.press = a[13] & 128 ? 1 : a[13] & 256 ? -1 : 0; st.finished = !!(a[13] & 512);
   st.s = a[14]; st.d = a[15]; st.score = a[16]; st.boost = a[17]; st.spinVel = a[18]; st.nx = a[19]; st.ny = a[20]; st.nz = a[21];
   st.speed = Math.hypot(st.vx, st.vy, st.vz);
 }

@@ -1,12 +1,17 @@
-// Procedural rider: board + layered body with two-bone IK legs and arms, posed from the physics state.
-// Local frame: board along +z (nose), rider faces +x (toe edge), y up.
+// Procedural rider: board, boots and bindings, a bending torso and seamless limbs, posed from the physics state.
+// Local frame: board along +z (nose), rider faces +x (toe edge), y up. Body positions come from pose.js.
 import * as THREE from 'three';
 import { lerp, clamp } from '../util/math.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { jacketTexture, sleeveTexture, pantsTexture, gaiterTexture, fabricMaterial } from './gear.js';
+import { jacketTexture, armTexture, legTexture, gaiterTexture, fabricMaterial } from './gear.js';
+import { Limb, Torso, solveIK } from './body.js';
+import { posePlan, blendPose, newPose } from './pose.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
+const X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1), tmpQ = new THREE.Quaternion(), tmpE = new THREE.Euler();
+const TORSO_MID = 0.27, tmpM = new THREE.Matrix4();
+const THIGH = 0.43, SHIN = 0.43, UPPER = 0.29, FORE = 0.275, FOOT_Z = 0.26;
 
 function boardGeometry() {
   const w = 0.135, L = 0.78, r = 0.13;
@@ -41,46 +46,6 @@ function boardTexture(board) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
-// Limbs are tapered open cylinders of unit length (stretched to the bone) with round joint caps, so
-// nothing squashes as the bone length changes.
-const limbGeoCache = new Map();
-function limbGeo(r0, r1) {
-  const k = r0 + ':' + r1;
-  if (!limbGeoCache.has(k)) { const g = new THREE.CylinderGeometry(r1, r0, 1, 12, 1, true); limbGeoCache.set(k, g); }
-  return limbGeoCache.get(k);
-}
-const jointGeo = new THREE.SphereGeometry(1, 12, 8);
-function limb(r0, r1, mat) {
-  const m = new THREE.Mesh(limbGeo(r0, r1), mat);
-  m.castShadow = true; m.userData.r = r0; return m;
-}
-function joint(r, mat) { const m = new THREE.Mesh(jointGeo, mat); m.scale.setScalar(r); return m; }
-function placeLimb(m, a, b) {
-  tmpA.subVectors(b, a); const len = tmpA.length();
-  m.position.addVectors(a, b).multiplyScalar(0.5);
-  m.quaternion.setFromUnitVectors(UP, tmpA.normalize());
-  m.scale.set(1, Math.max(0.01, len), 1);
-}
-// torso: a lathed jacket shape (hips -> chest -> shoulders -> collar), unit height
-// Profile runs from the hem (below the hips) to the collar; v follows height so the jacket print lines up.
-function torsoGeo() {
-  const prof = [[0, -0.32], [0.168, -0.32], [0.176, -0.22], [0.168, -0.05], [0.16, 0.12], [0.165, 0.35], [0.182, 0.6], [0.186, 0.78], [0.165, 0.9], [0.11, 0.98], [0.085, 1.02], [0, 1.02]]
-    .map(([x, y]) => new THREE.Vector2(x, y));
-  const g = new THREE.LatheGeometry(prof, 24);
-  const p = g.attributes.position, uv = g.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setY(i, (p.getY(i) + 0.32) / 1.34);
-  g.computeVertexNormals();
-  return g;
-}
-// two-bone IK: returns joint position, bending toward `pole`
-function ik(root, end, l1, l2, pole, out) {
-  tmpB.subVectors(end, root); let d = tmpB.length(); const dir = tmpB.normalize();
-  d = clamp(d, 0.05, l1 + l2 - 0.001);
-  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
-  tmpC.copy(pole).addScaledVector(dir, -pole.dot(dir)).normalize();
-  return out.copy(root).addScaledVector(dir, a).addScaledVector(tmpC, h);
-}
-
 // Rigid sub-assemblies (helmet shell, boot, glove, bindings) become one mesh each, coloured per vertex,
 // so a rider costs a few dozen draw calls instead of a hundred.
 function merged(parts, mat) {
@@ -105,17 +70,17 @@ export class RiderModel {
     const c = rider.colors;
     this.root = new THREE.Group();
     this.tilt = new THREE.Group(); this.root.add(this.tilt);
-    this.body = new THREE.Group(); this.tilt.add(this.body);
+    this.body = new THREE.Group(); this.tilt.add(this.body);       // turns sideways on rails
+    this.stance = new THREE.Group(); this.body.add(this.stance);   // turns round when riding switch
+    this.deck = new THREE.Group(); this.stance.add(this.deck);     // board, bindings, boots
     const jacket = fabricMaterial(jacketTexture(c), { sheen: 0.55 });
-    const sleeve = fabricMaterial(sleeveTexture(c), { sheen: 0.55 });
-    const thighMat = fabricMaterial(pantsTexture(c, false), { roughness: 0.78, sheen: 0.4 });
-    const shinMat = fabricMaterial(pantsTexture(c, true), { roughness: 0.8, sheen: 0.4 });
+    const sleeve = fabricMaterial(armTexture(c), { sheen: 0.55 });
+    const legMat = fabricMaterial(legTexture(c), { roughness: 0.8, sheen: 0.4 });
     const pants = fabricMaterial(null, { roughness: 0.8, sheen: 0.4 }); pants.color.set(c.pants);
     const plain = fabricMaterial(null, { sheen: 0.55 }); plain.color.set(c.jacket);
     const accent = new THREE.MeshStandardMaterial({ color: c.accent, roughness: 0.6, emissive: c.neon ? c.accent : 0x000000, emissiveIntensity: c.neon ? 2.2 : 0 });
     const helmet = new THREE.MeshPhysicalMaterial({ color: c.helmet, roughness: 0.35, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.2 });
     const skin = new THREE.MeshStandardMaterial({ color: c.skin, roughness: 0.6 });
-    const glove = fabricMaterial(null, { roughness: 0.85, sheen: 0.3 }); glove.color.set(0x1b1c21);
     const goggle = new THREE.MeshStandardMaterial({ color: 0x141418, roughness: 0.45, metalness: 0.2 });
     this.mats = { jacket, accent };
 
@@ -123,53 +88,62 @@ export class RiderModel {
     const bm = new THREE.MeshStandardMaterial({ map: boardTexture(board), roughness: 0.35, metalness: 0.15, emissive: board.glow ? 0x39ff9e : 0x000000, emissiveIntensity: board.glow ? 0.25 : 0 });
     const edgeMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.3, metalness: 0.9 });
     this.boardMesh = new THREE.Mesh(boardGeometry(), [bm, edgeMat]); this.boardMesh.position.y = 0.02; this.boardMesh.castShadow = true;
-    this.body.add(this.boardMesh);
-    // bindings: baseplate, highback on the heel side, ankle and toe straps in the accent colour
-    {
-      const parts = [];
-      const hbG = new THREE.CylinderGeometry(0.085, 0.09, 0.2, 12, 1, true, Math.PI, Math.PI);
-      for (const z of [0.25, -0.25]) {
-        parts.push([new THREE.BoxGeometry(0.27, 0.025, 0.15), 0x15161a, V(0, 0.06, z)]);
-        parts.push([hbG, 0x15161a, V(-0.04, 0.17, z), E(0, 0, 0.18)]);
-        parts.push([new THREE.TorusGeometry(0.078, 0.016, 6, 14, Math.PI), c.accent, V(-0.01, 0.15, z), E(Math.PI / 2, 0, -Math.PI / 2 - 0.5)]);
-        parts.push([new THREE.TorusGeometry(0.07, 0.013, 6, 14, Math.PI), c.accent, V(0.1, 0.075, z), E(0, Math.PI / 2, 0), V(1, 0.6, 1)]);
-      }
-      const bm2 = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.2, side: THREE.DoubleSide });
-      const bind = merged(parts, bm2); bind.castShadow = true; this.body.add(bind);
-    }
-    // legs: baggy pants, flared over the boots like snow gaiters
-    this.thighs = [limb(0.102, 0.088, thighMat), limb(0.102, 0.088, thighMat)];
-    this.shins = [limb(0.08, 0.094, shinMat), limb(0.08, 0.094, shinMat)];
-    this.knees = [joint(0.086, pants), joint(0.086, pants)];
-    this.hipJ = [joint(0.105, pants), joint(0.105, pants)];
-    const bootMat = new THREE.MeshStandardMaterial({ roughness: 0.6 });
-    const bootParts = () => [
-      [new THREE.BoxGeometry(0.31, 0.045, 0.145), 0x101114],
-      [new THREE.CylinderGeometry(0.072, 0.082, 0.16, 14), 0x24262b, V(-0.02, 0.09, 0)],
-      [new THREE.SphereGeometry(0.078, 14, 10), 0x24262b, V(0.06, 0.045, 0), null, V(1.55, 0.72, 0.95)],
-      [new THREE.BoxGeometry(0.06, 0.012, 0.05), c.accent, V(0.07, 0.085, 0), E(0, 0, -0.5)],
+    this.deck.add(this.boardMesh);
+
+    // bindings and boots sit on the board at the stance angles (front foot opened toward the nose)
+    const gearMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.15, side: THREE.DoubleSide });
+    const hbG = new THREE.CylinderGeometry(0.082, 0.088, 0.21, 14, 1, true, Math.PI, Math.PI);
+    this.feet = [1, -1].map((side) => {
+      const foot = new THREE.Group();
+      foot.position.set(0, 0.04, side * FOOT_Z); foot.rotation.y = side > 0 ? -0.26 : 0.12;
+      const parts = [
+        [new THREE.BoxGeometry(0.28, 0.025, 0.155), 0x15161a, V(0, 0.012, 0)],
+        [new THREE.CylinderGeometry(0.06, 0.06, 0.012, 18), 0x3a3d45, V(0, 0.027, 0)],
+        [hbG, 0x17181d, V(-0.035, 0.135, 0), E(0, 0, 0.16)],
+        [new THREE.BoxGeometry(0.29, 0.036, 0.135), 0x0e0f12, V(0.005, 0.04, 0)],                       // sole
+        [new THREE.CylinderGeometry(0.07, 0.078, 0.17, 16), 0x24262c, V(-0.025, 0.135, 0)],             // shaft
+        [new THREE.SphereGeometry(0.074, 16, 12), 0x24262c, V(0.058, 0.08, 0), null, V(1.55, 0.7, 0.93)], // toe box
+        [new THREE.TorusGeometry(0.075, 0.016, 8, 18, Math.PI), c.accent, V(-0.012, 0.145, 0), E(Math.PI / 2, 0, -Math.PI / 2)], // ankle strap
+        [new THREE.TorusGeometry(0.066, 0.013, 8, 18, Math.PI), c.accent, V(0.1, 0.062, 0), E(0, Math.PI / 2, 0), V(1, 0.85, 1)], // toe strap
+        [new THREE.BoxGeometry(0.03, 0.022, 0.024), 0xb9bec6, V(0.03, 0.178, 0.05)],                     // ratchet
+        [new THREE.BoxGeometry(0.055, 0.01, 0.04), c.accent, V(0.075, 0.128, 0), E(0, 0, -0.5)],
+      ];
+      const m = merged(parts, gearMat); m.castShadow = true; foot.add(m);
+      this.deck.add(foot);
+      return foot;
+    });
+
+    // legs and arms are single deforming tubes: no ball joints
+    this.legs = [0, 1].map((i) => new Limb([[0, 0.098], [0.18, 0.12], [0.42, 0.101], [0.5, 0.1], [0.62, 0.098], [0.82, 0.101], [0.92, 0.116], [1, 0.1]], legMat, { wrinkle: 0.07, seed: i * 2.1 }));
+    this.arms = [0, 1].map((i) => new Limb([[0, 0.07], [0.08, 0.086], [0.3, 0.07], [0.5, 0.064], [0.7, 0.062], [0.86, 0.056], [0.93, 0.068], [1, 0.05]], sleeve, { wrinkle: 0.085, seed: i * 3.7 }));
+    this.torso = new Torso(jacket);
+    this.pelvisM = new THREE.Mesh(new THREE.SphereGeometry(0.15, 22, 16), pants); this.pelvisM.scale.set(0.98, 0.9, 1.18); this.pelvisM.castShadow = true;
+
+    // gloves: local +y runs from the wrist to the knuckles, +x is the back of the hand
+    const gloveMat = fabricMaterial(null, { roughness: 0.82, sheen: 0.3 });
+    const gloveParts = (side) => [
+      [new THREE.CylinderGeometry(0.052, 0.06, 0.075, 14), 0x17181d, V(0, -0.012, 0)],
+      [new THREE.TorusGeometry(0.056, 0.007, 6, 18), c.accent, V(0, -0.03, 0), E(Math.PI / 2, 0, 0)],
+      [new THREE.SphereGeometry(1, 16, 12), 0x1c1d23, V(0, 0.058, 0), null, V(0.036, 0.062, 0.052)],      // palm
+      [new THREE.CapsuleGeometry(0.027, 0.045, 4, 10), 0x1c1d23, V(-0.01, 0.108, 0), E(0, 0, 0.55), V(1, 1, 1.75)], // curled fingers
+      [new THREE.SphereGeometry(1, 10, 8), 0x33353d, V(0.026, 0.085, 0), null, V(0.014, 0.03, 0.045)],    // knuckle guard
+      [new THREE.CapsuleGeometry(0.019, 0.042, 4, 8), 0x1c1d23, V(-0.022, 0.062, side * 0.046), E(side * 0.55, 0, 0.35)], // thumb
     ];
-    this.boots = [0, 1].map(() => { const b = merged(bootParts(), bootMat); b.castShadow = true; return b; });
-    // arms: shell sleeves, gauntlet gloves with a thumb
-    this.uarms = [limb(0.07, 0.062, sleeve), limb(0.07, 0.062, sleeve)];
-    this.larms = [limb(0.062, 0.056, sleeve), limb(0.062, 0.056, sleeve)];
-    this.elbows = [joint(0.062, plain), joint(0.062, plain)];
-    this.shoulders = [joint(0.074, plain), joint(0.074, plain)];
-    this.cuffs = [0, 1].map(() => new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.06, 0.1, 14), glove));
-    const handParts = () => [
-      [new THREE.SphereGeometry(1, 14, 10), 0x1b1c21, null, null, V(0.05, 0.068, 0.04)],
-      [new THREE.SphereGeometry(1, 10, 8), 0x2c2a28, V(0, 0.01, -0.012), null, V(0.045, 0.05, 0.03)],
-      [new THREE.CapsuleGeometry(0.019, 0.035, 4, 8), 0x1b1c21, V(0.035, 0, 0.015), E(0, 0, -0.6)],
-    ];
-    const gloveMat = fabricMaterial(null, { roughness: 0.85, sheen: 0.3 });
-    this.hands = [0, 1].map(() => merged(handParts(), gloveMat));
-    this.torso = new THREE.Mesh(torsoGeo(), jacket); this.torso.castShadow = true;
-    this.pelvisM = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), pants); this.pelvisM.scale.set(0.95, 0.75, 1.2);
-    this.stripe = new THREE.Group(); // jacket print carries the trims now
-    // hood lying on the upper back, and a tall collar
-    this.hood = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), plain); this.hood.castShadow = true;
-    this.collar = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.11, 0.1, 18, 1, true), plain); this.collar.material = plain.clone(); this.collar.material.side = THREE.DoubleSide;
-    this.pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.16, 4, 10), new THREE.MeshStandardMaterial({ color: 0x2b2f38, roughness: 0.8 })); this.pack.scale.set(0.6, 1, 1.1); this.pack.castShadow = true;
+    this.hands = [1, -1].map((side) => { const h = merged(gloveParts(side), gloveMat); h.castShadow = true; return h; });
+
+    // chest group carries the collar, hood and pack
+    this.chest = new THREE.Group();
+    this.collar = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.115, 0.1, 20, 1, true), plain.clone()); this.collar.material.side = THREE.DoubleSide; this.collar.position.y = 0.015;
+    this.hood = new THREE.Mesh(new THREE.SphereGeometry(0.13, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), plain); this.hood.position.set(-0.105, -0.045, 0); this.hood.rotation.z = 0.95; this.hood.scale.set(1, 0.68, 1.1);
+    const packMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
+    this.pack = merged([
+      [new THREE.CapsuleGeometry(0.095, 0.15, 6, 14), 0x2b2f38, V(0, 0, 0), null, V(0.65, 1, 1.15)],
+      [new THREE.CapsuleGeometry(0.05, 0.07, 4, 10), 0x1d2027, V(-0.05, -0.045, 0), null, V(0.6, 1, 1.4)],
+      [new THREE.BoxGeometry(0.012, 0.17, 0.02), c.accent, V(-0.066, 0.045, 0)],
+    ], packMat);
+    this.pack.position.set(-0.19, -0.23, 0);
+    this.chest.add(this.collar, this.hood, this.pack);
+
     // head: helmet with ear pads, vents and a visor lip; goggles; gaiter pulled up to the nose
     this.head = new THREE.Group();
     const face = new THREE.Mesh(new THREE.SphereGeometry(0.104, 16, 12), skin); face.scale.set(1, 1.12, 0.95); face.position.y = -0.015;
@@ -190,18 +164,23 @@ export class RiderModel {
     const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.147, 0.147, 0.078, 24, 1, true, -1.1, 2.2), lensMat); lens.rotation.y = Math.PI / 2; lens.position.y = 0.005;
     const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.042, 24, 1, true, 1.25, Math.PI * 2 - 2.5), new THREE.MeshStandardMaterial({ color: c.accent, roughness: 0.7, side: THREE.DoubleSide })); strap.rotation.y = Math.PI / 2; strap.position.y = 0.005;
     const gaiter = new THREE.Mesh(new THREE.CylinderGeometry(0.106, 0.098, 0.1, 20, 1, true), fabricMaterial(gaiterTexture(c), { roughness: 0.9, sheen: 0.2, side: THREE.DoubleSide })); gaiter.position.y = -0.085;
-    this.head.add(face, nose, helm, frame, lens, strap, gaiter);
-    face.castShadow = helm.castShadow = true;
-    // small pieces that vanish at a distance, and parts that are too small to need a shadow
-    this.detail = [...this.knees, ...this.hipJ, ...this.elbows, ...this.shoulders, ...this.cuffs, this.hood, this.collar, this.pack, this.pelvisM, nose, strap, gaiter];
-    for (const m of [...this.boots, this.hood, this.pack, face]) m.castShadow = false;
-    [...this.thighs, ...this.shins, ...this.knees, ...this.hipJ, ...this.boots, ...this.uarms, ...this.larms, ...this.elbows, ...this.shoulders, ...this.cuffs, ...this.hands, this.torso, this.pelvisM, this.stripe, this.hood, this.collar, this.pack, this.head].forEach((m) => this.body.add(m));
+    const neckM = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.07, 0.12, 12), gaiter.material); neckM.position.y = -0.12;
+    this.head.add(face, nose, helm, frame, lens, strap, gaiter, neckM);
+    face.castShadow = false; helm.castShadow = true;
 
-    this.p = { crouch: 0.2, lean: 0, twist: 0, armL: new THREE.Vector3(), armR: new THREE.Vector3(), flail: 0 };
-    this.v = { hip: new THREE.Vector3(), knee: new THREE.Vector3(), foot: new THREE.Vector3(), sh: new THREE.Vector3(), el: new THREE.Vector3(), hand: new THREE.Vector3(), neck: new THREE.Vector3(), pole: new THREE.Vector3() };
+    // small pieces that vanish at a distance
+    this.detail = [this.collar, this.hood, this.pack, nose, strap, gaiter, neckM];
+    this.stance.add(...this.legs.map((l) => l.mesh), ...this.arms.map((l) => l.mesh), ...this.hands, this.torso.mesh, this.pelvisM, this.chest, this.head);
+
+    this.pose = newPose();
+    this.p = { crouch: 0.2 };
+    const vec = () => new THREE.Vector3();
+    this.v = { pelvis: vec(), mid: vec(), neck: vec(), hip: vec(), knee: vec(), ankle: vec(), end: vec(), sh: [vec(), vec()], el: vec(), wrist: vec(), grab: vec(), pole: vec(), out: vec(), boardOff: vec(), look: vec() };
+    this.qp = new THREE.Quaternion(); this.qc = new THREE.Quaternion();
     this.qYaw = new THREE.Quaternion(); this.qTilt = new THREE.Quaternion(); this.qEdge = new THREE.Quaternion(); this.qFlip = new THREE.Quaternion();
     this.normal = new THREE.Vector3(0, 1, 0);
     this.time = Math.random() * 10;
+    this.airT = 0; this.landKick = 0; this.headYaw = 0; this.lastMode = 'ground'; this.lastPitch = 0; this.flipRate = 0;
   }
 
   setVisible(v) { this.root.visible = v; }
@@ -234,74 +213,106 @@ export class RiderModel {
     this.qYaw.setFromAxisAngle(UP, st.yaw);
     this.qTilt.setFromUnitVectors(UP, this.normal);
     this.root.quaternion.copy(this.qTilt).multiply(this.qYaw);
-    const edge = st.mode === 'crash' ? 0 : st.edge;
-    // carve: board and body roll onto the edge (toe edge is +x)
-    this.qEdge.setFromAxisAngle(tmpA.set(0, 0, 1), -edge * 0.55);
-    this.qFlip.setFromAxisAngle(tmpB.set(1, 0, 0), st.mode === 'crash' ? st.pitch : st.pitch);
+    const edge = st.mode === 'ground' ? st.edge : 0;
+    // carve: board and body roll onto the edge (toe edge is +x). Flips turn about the body's middle, not the feet.
+    this.qEdge.setFromAxisAngle(Z, -edge * 0.55);
+    this.qFlip.setFromAxisAngle(X, st.pitch || 0);
     this.tilt.quaternion.copy(this.qEdge).multiply(this.qFlip);
-    if (st.mode === 'crash') this.tilt.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(tmpC.set(0, 0, 1), st.roll));
-    if (st.mode === 'rail') this.body.rotation.y = lerp(this.body.rotation.y, Math.PI / 2, 1 - Math.exp(-14 * dt));
-    else this.body.rotation.y = lerp(this.body.rotation.y, 0, 1 - Math.exp(-14 * dt));
-    this.body.position.y = st.mode === 'air' ? 0 : 0;
-
-    // pose targets
+    if (st.mode === 'crash') this.tilt.quaternion.multiply(tmpQ.setFromAxisAngle(Z, st.roll || 0));
+    this.tilt.position.set(0, 0.75, 0).sub(tmpA.set(0, 0.75, 0).applyQuaternion(this.tilt.quaternion));
+    if (st.mode !== 'air' && st.mode !== 'crash') this.tilt.position.set(0, 0, 0);
+    this.body.rotation.y = lerp(this.body.rotation.y, st.mode === 'rail' ? Math.PI / 2 : 0, 1 - Math.exp(-14 * dt));
     const facing = st.switch ? -1 : 1;
-    p.crouch = lerp(p.crouch, st.mode === 'crash' ? 0.5 : st.crouch, 1 - Math.exp(-10 * dt));
-    p.flail = lerp(p.flail, st.mode === 'crash' ? 1 : 0, 1 - Math.exp(-8 * dt));
-    const c = p.crouch;
-    const hipY = 0.93 - c * 0.38;
-    const hipX = 0.02 * facing + c * 0.05 * facing;
-    const lean = edge * 0.25 * facing;
-    // legs
-    for (let i = 0; i < 2; i++) {
-      const fz = i === 0 ? 0.26 : -0.26;
-      v.hip.set(hipX + lean * 0.3, hipY, fz * 0.42);
-      v.foot.set(-0.01 * facing, 0.2, fz);
-      v.pole.set(facing, 0.1, fz * 0.6);
-      ik(v.hip, v.foot, 0.45, 0.45, v.pole, v.knee);
-      placeLimb(this.thighs[i], v.hip, v.knee);
-      placeLimb(this.shins[i], v.knee, v.foot);
-      this.knees[i].position.copy(v.knee); this.hipJ[i].position.copy(v.hip);
-      this.boots[i].position.set(0, 0.08, fz); this.boots[i].rotation.y = facing > 0 ? 0 : Math.PI;
+    this.stance.rotation.y = facing > 0 ? 0 : Math.PI;
+
+    // timers the physics state doesn't carry (so remote riders animate the same way)
+    if (st.mode === 'air') this.airT = this.lastMode === 'air' ? this.airT + dt : 0;
+    if (this.lastMode === 'air' && st.mode === 'ground') this.landKick = clamp(0.35 + this.airT * 0.5, 0, 1);
+    this.landKick *= Math.exp(-5 * dt);
+    this.flipRate = lerp(this.flipRate, Math.abs((st.pitch || 0) - this.lastPitch) / Math.max(dt, 1e-3), 1 - Math.exp(-10 * dt));
+    this.lastPitch = st.pitch || 0; this.lastMode = st.mode;
+    p.crouch = lerp(p.crouch, st.crouch || 0, 1 - Math.exp(-10 * dt));
+
+    const speed = st.speed || 0;
+    const target = posePlan({
+      mode: st.mode, crouch: p.crouch, edge: edge * facing, grab: st.mode === 'air' ? st.grab : -1, tweak: !!st.tweaking, signature: !!st.sigPose && st.mode === 'air',
+      press: st.mode === 'ground' ? (st.press || 0) * facing : 0, boosting: st.boosting, tuck: st.tuck, speed, airT: this.airT, spin: (st.spinVel || 0), flipRate: this.flipRate,
+      landKick: this.landKick, idle: st.mode === 'ground' && speed < 1.5, finished: !!st.finished && st.mode === 'ground', charge: st.mode === 'ground' ? (st.charge || 0) : 0, time: this.time,
+    });
+    const rate = st.mode === 'crash' ? 14 : st.mode === 'air' ? 11 : 10;
+    this.solve(blendPose(this.pose, target, 1 - Math.exp(-rate * dt)), st, dt, facing);
+  }
+
+  // place every body part from the blended pose
+  solve(P, st, dt, facing) {
+    const v = this.v;
+    v.pelvis.fromArray(P.hip);
+    this.qp.setFromEuler(tmpE.set(P.side * 0.4, P.hipTwist + P.twist * 0.3, -P.lean, 'YZX'));
+    this.qc.setFromEuler(tmpE.set(P.side, P.twist, -(P.lean + P.bend), 'YZX'));
+    v.mid.set(0, TORSO_MID, 0).applyQuaternion(this.qp).add(v.pelvis);
+    v.neck.set(0, 0.55 - TORSO_MID, 0).applyQuaternion(this.qc).add(v.mid);
+    for (let i = 0; i < 2; i++) v.sh[i].set(0, -0.08, (i ? -1 : 1) * 0.195).applyQuaternion(this.qc).add(v.neck);
+
+    // board: raised and tweaked relative to the body; pulled further in until a grabbing hand can reach it
+    this.deck.quaternion.setFromEuler(tmpE.set(P.pitch, P.yaw, P.roll, 'YZX'));
+    v.boardOff.fromArray(P.board);
+    for (let it = 0; it < 4; it++) {
+      for (let i = 0; i < 2; i++) {
+        const w = i ? P.grabL : P.grabR; if (w < 0.05) continue;
+        v.grab.fromArray(i ? P.gpL : P.gpR).applyQuaternion(this.deck.quaternion).add(v.boardOff);
+        tmpA.subVectors(v.sh[i], v.grab); const d = tmpA.length(), over = d - (UPPER + FORE + 0.04);
+        if (over > 0) v.boardOff.addScaledVector(tmpA.divideScalar(d), over * w);
+      }
     }
-    // torso
-    const tf = (0.18 + c * 0.42) * facing + lean;
-    v.neck.set(hipX + Math.sin(tf) * 0.55, hipY + Math.cos(tf) * 0.55, 0);
-    const twist = st.mode === 'air' ? clamp(st.spinVel * 0.04, -0.4, 0.4) : edge * 0.15;
-    v.neck.z += twist * 0.3;
-    v.hip.set(hipX, hipY, 0);
-    tmpC.copy(v.hip).setY(hipY - 0.04);
-    this.torso.position.copy(tmpC);
-    this.torso.quaternion.setFromUnitVectors(UP, tmpA.subVectors(v.neck, tmpC).normalize());
-    this.torso.scale.set(0.84, tmpB.subVectors(v.neck, tmpC).length(), 1.06);
-    if (facing < 0) this.torso.rotateY(Math.PI); // zip stays on the chest when riding switch
-    this.pelvisM.position.copy(v.hip);
-    this.collar.position.copy(v.neck).addScaledVector(tmpA.subVectors(v.neck, v.hip).normalize(), 0.02); this.collar.quaternion.copy(this.torso.quaternion);
-    this.hood.position.copy(v.neck).add(tmpA.set(-0.1 * facing, -0.04, 0)); this.hood.quaternion.copy(this.torso.quaternion); this.hood.rotateZ(0.9 * facing); this.hood.scale.set(1, 0.7, 1.05);
-    this.pack.position.copy(v.hip).lerp(v.neck, 0.5).add(tmpA.set(-0.19 * facing, 0, 0)); this.pack.quaternion.copy(this.torso.quaternion);
-    this.head.position.copy(v.neck).add(tmpA.copy(v.neck).sub(v.hip).normalize().multiplyScalar(0.16));
-    // head looks along the direction of travel (+z) with the face toward +x
-    this.head.rotation.set(0, facing > 0 ? 0 : Math.PI, 0);
-    this.head.rotateY(0.9 * facing * (st.mode === 'air' ? 0.6 : 1));
+    this.deck.position.copy(v.boardOff);
+
+    // legs: hips to the ankles in the boots, knees over the toes
+    for (let i = 0; i < 2; i++) {
+      const side = i ? -1 : 1, foot = this.feet[i];
+      v.hip.set(0, -0.065, side * 0.088).applyQuaternion(this.qp).add(v.pelvis);
+      v.ankle.set(-0.025, 0.17, 0).applyQuaternion(foot.quaternion).add(foot.position).applyQuaternion(this.deck.quaternion).add(this.deck.position);
+      v.pole.fromArray(i ? P.kneeL : P.kneeR);
+      solveIK(v.hip, v.ankle, THIGH, SHIN, v.pole, v.knee, v.end);
+      // the leg always reaches the boot (it may stretch a touch past the bone lengths)
+      this.legs[i].update(v.hip, v.knee, v.ankle, v.out.set(0, 0, side));
+    }
+    this.torso.update(v.pelvis, tmpC.copy(v.mid), v.neck, this.qp, this.qc);
+    this.pelvisM.position.set(0, -0.035, 0).applyQuaternion(this.qp).add(v.pelvis); this.pelvisM.quaternion.copy(this.qp);
+    this.chest.position.copy(v.neck); this.chest.quaternion.copy(this.qc);
+
     // arms
-    const grab = st.mode === 'air' ? st.grab : -1;
     for (let i = 0; i < 2; i++) {
-      const front = i === 0 ? 1 : -1; // front arm toward the nose
-      v.sh.copy(v.neck).add(tmpA.set(-0.02 * facing, -0.07, front * 0.17));
-      let target;
-      if (p.flail > 0.3) target = tmpB.set(Math.sin(this.time * 13 + i * 2) * 0.4, v.neck.y + 0.25 * Math.sin(this.time * 9 + i), front * 0.5);
-      else if (grab >= 0 && ((grab === 0 && front < 0) || (grab === 1 && front > 0) || (grab === 2 && front > 0) || (grab === 3 && front < 0))) {
-        const toe = grab === 0 ? 1 : -1; target = tmpB.set(toe * 0.15 * facing, 0.08, front * 0.05);
-      } else if (st.mode === 'rail') target = tmpB.set(0.1 * facing, v.neck.y - 0.1, front * 0.62);
-      else if (st.boosting || st.tuck) target = tmpB.set(-0.05 * facing, hipY + 0.05, front * 0.32);
-      else target = tmpB.set((0.12 + Math.abs(edge) * 0.2) * facing, v.neck.y - 0.42 + Math.sin(this.time * 2 + i) * 0.02, front * (0.45 + Math.abs(edge) * 0.1));
-      v.hand.copy(target);
-      v.pole.set(-0.3 * facing, -1, front * 0.4);
-      ik(v.sh, v.hand, 0.3, 0.3, v.pole, v.el);
-      placeLimb(this.uarms[i], v.sh, v.el); placeLimb(this.larms[i], v.el, v.hand);
-      this.shoulders[i].position.copy(v.sh); this.elbows[i].position.copy(v.el);
-      this.cuffs[i].position.copy(v.el).lerp(v.hand, 0.86); this.cuffs[i].quaternion.copy(this.larms[i].quaternion);
-      this.hands[i].position.copy(v.hand).addScaledVector(tmpA.subVectors(v.hand, v.el).normalize(), 0.035); this.hands[i].quaternion.copy(this.larms[i].quaternion);
+      const side = i ? -1 : 1, sh = v.sh[i], w = clamp(i ? P.grabL : P.grabR, 0, 1);
+      v.wrist.fromArray(i ? P.handL : P.handR).applyQuaternion(this.qc).add(sh);
+      if (w > 0.001) {
+        v.grab.fromArray(i ? P.gpL : P.gpR).applyQuaternion(this.deck.quaternion).add(this.deck.position);
+        tmpA.subVectors(sh, v.grab).normalize();
+        v.wrist.lerp(v.grab.addScaledVector(tmpA, 0.07), w);
+      }
+      v.pole.fromArray(i ? P.poleL : P.poleR).applyQuaternion(this.qc);
+      solveIK(sh, v.wrist, UPPER, FORE, v.pole, v.el, v.end);
+      this.arms[i].update(sh, v.el, v.end, v.out.set(0, 0, side).applyQuaternion(this.qc));
+      // hand continues along the forearm, back of the hand turned outward
+      const y = tmpA.subVectors(v.end, v.el).normalize();
+      const x = tmpB.set(0.15, 0.1, side).applyQuaternion(this.qc);
+      x.addScaledVector(y, -x.dot(y)).normalize();
+      const z = tmpC.crossVectors(x, y);
+      this.hands[i].quaternion.setFromRotationMatrix(tmpM.makeBasis(x, y, z));
+      this.hands[i].position.copy(v.end);
     }
+
+    // head: spots where the rider is going, as far as a neck can turn
+    v.look.set(0, 0, 1);
+    if (st.mode === 'air') {
+      const hs = Math.hypot(st.vx || 0, st.vz || 0);
+      if (hs > 3) v.look.set(st.vx / hs, 0, st.vz / hs).applyQuaternion(tmpQ.copy(this.qYaw).invert());
+    }
+    v.look.applyAxisAngle(UP, -this.body.rotation.y - this.stance.rotation.y);
+    v.look.applyQuaternion(tmpQ.copy(this.qc).invert());
+    const want = st.mode === 'crash' ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
+    this.headYaw += (want - this.headYaw) * (1 - Math.exp(-7 * dt));
+    // keep the head more upright than the chest
+    this.head.quaternion.copy(this.qc).slerp(tmpQ.identity(), 0.55).multiply(tmpQ.setFromAxisAngle(UP, this.headYaw)).multiply(tmpQ.setFromAxisAngle(Z, -P.nod));
+    this.head.position.set(0.012, 0.17, 0).applyQuaternion(this.qc).add(v.neck);
   }
 }
