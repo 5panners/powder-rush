@@ -132,9 +132,9 @@ export class Particles {
   }
 
   burst(x, y, z, n, power, vx = 0, vz = 0) {
-    for (let i = 0; i < n * this.q; i++) {
+    for (let i = 0; i < n * 0.6 * this.q; i++) {
       const a = Math.random() * 6.28, s = power * (0.4 + Math.random() * 0.8);
-      this.snow.spawn(x, y + 0.1, z, Math.cos(a) * s + vx * 0.3, 1 + Math.random() * power * 0.6, Math.sin(a) * s + vz * 0.3, 0.7 + Math.random() * 0.9, 0.15 + Math.random() * 0.2, 1.4, 0.9, 1, 1, 1, 2.4, 4);
+      this.snow.spawn(x, y + 0.1, z, Math.cos(a) * s + vx * 0.3, 1 + Math.random() * power * 0.6, Math.sin(a) * s + vz * 0.3, 0.5 + Math.random() * 0.6, 0.1 + Math.random() * 0.12, 0.55, 0.7, 1, 1, 1, 2.4, 4);
     }
   }
 
