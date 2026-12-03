@@ -26,7 +26,7 @@ import { mulberry32, fmtTime, ordinal, makeNoise2D, smoothstep } from './util/ma
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
   ultra: { pr: 2, msaa: 4, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
-  high: { pr: 1.5, msaa: 4, shadow: 2048, bloom: true, particles: 1, lod: 1 },
+  high: { pr: 1.5, msaa: 2, shadow: 2048, bloom: true, particles: 1, lod: 1 },
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
@@ -116,6 +116,13 @@ class App {
     this.input = new Input(); this.input.rumbleOn = true; this.input.rumbleScale = this.profile.rumble;
     this.input.onPad = (id) => this.toast(`Controller connected: ${id.split('(')[0].trim()}`);
     this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol);
+    // balloon burners are heard from where they are
+    this.onBalloonBurn = (pos, dur, camera) => {
+      const v = pos.clone().sub(camera.position), d = v.length();
+      const near = Math.max(0, 1 - d / 600) ** 1.4;
+      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+      this.audio.burner(near * 0.9, v.dot(right) / Math.max(1, d) * 0.85, dur);
+    };
     this.hud = new Hud(this); this.hud.units = this.profile.units; this.hud.minimal = this.profile.hud === 'minimal';
     this.chase = new ChaseCam(this.camera); this.chase.mode = this.profile.cam || 0;
     this.trails = new Trails(this.scene);
@@ -183,6 +190,7 @@ class App {
     { const a = track.pointSD(0, 0), b = track.pointSD(track.L, 0); this.sky.uniforms.uAurDir.value.set(b.x - a.x, b.z - a.z).normalize(); }
     const props = new Props(track, this.scene);
     this.props = props;
+    props.balloons.onBurn = this.onBalloonBurn;
     this.world = { track, terrain, peaks, props, rails: props.railSegs, treeHit: (x, z, r) => props.treeHit(x, z, r), others: [] };
     this.trails.clear();
     console.log(`track ${def.id}: grid ${track.nx}x${track.nz}, ${terrain.chunks.length} chunks, ${props.treeCount} trees, ${track.features.length} features, built in ${(performance.now() - t0).toFixed(0)} ms`);
@@ -515,7 +523,7 @@ class App {
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
         this.hud.update(race, this.camera);
       }
-      this.props.update(dt, this.time, race.cheer || 0, this.camera.position);
+      this.props.update(dt, this.time, race.cheer || 0, this.camera);
       if (race.cheer) race.cheer = Math.max(0, race.cheer - dt * 0.08);
     } else if (!race && this.world) {
       if (this.preview) {
@@ -526,7 +534,7 @@ class App {
         this.chase.showcase(this.world.track, this.previewSt, this.previewHeading, panel.right / Math.max(1, window.innerWidth));
       }
       else this.chase.flyover(dt, this.world.track, this.time, null);
-      this.props.update(dt, this.time, 0, this.camera.position);
+      this.props.update(dt, this.time, 0, this.camera);
       if (this.screen === 'lobby') this.lobbyInfo?.();
     }
     // world systems

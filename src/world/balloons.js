@@ -1,5 +1,5 @@
 // Hot-air balloons drifting over the valley: gored envelopes in bold patterns, wicker baskets, rigging and
-// a burner that flares now and then.
+// burners that fire at random, lighting the envelope from inside with a flickering flame and a roar.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from '../util/math.js';
@@ -52,14 +52,45 @@ function gondola() {
   return mergeGeometries(parts);
 }
 
+// fabric lit from inside: brightest above the burner, tinted by each panel's own colour
+function glowMaterial(base, uniforms, height) {
+  const m = new THREE.MeshStandardMaterial(base);
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vUp;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvUp = position.y;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uBurn, uNight; varying float vUp;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+{
+  float up = ${height};
+  vec3 firelight = vec3(1.0, 0.5, 0.18);
+  totalEmissiveRadiance += (diffuseColor.rgb * 0.9 + 0.07) * firelight * (uBurn * (0.8 + uNight * 0.7) * up + uNight * 0.03);
+}`);
+  };
+  m.customProgramCacheKey = () => 'balloon-glow-' + height;
+  return m;
+}
+
+function haloTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+  const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,225,160,1)'); g.addColorStop(0.25, 'rgba(255,150,60,0.55)'); g.addColorStop(1, 'rgba(255,90,20,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+// a teardrop of flame, one unit tall, its foot at the origin
+const flameShape = (r) => new THREE.LatheGeometry([[0.001, 0], [0.6, 0.08], [1, 0.25], [0.82, 0.48], [0.46, 0.74], [0.001, 1]].map(([a, b]) => new THREE.Vector2(a * r, b)), 12);
+
 export class Balloons {
   constructor(track, group) {
     const t = track, rand = mulberry32(t.def.seed + 71);
-    const skin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, emissive: 0x000000 });
-    const basketMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
-    this.skin = skin;
     const basket = gondola();
-    const flameG = new THREE.ConeGeometry(0.35, 1.6, 10); flameG.translate(0, 0.8, 0);
+    const outerG = flameShape(0.75), coreG = flameShape(0.34);
+    const additive = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false });
+    const outerM = additive(new THREE.Color(4.2, 1.7, 0.35), 0.85), coreM = additive(new THREE.Color(2.2, 3.2, 6.0), 0.9);
+    const haloT = haloTexture();
+    this.night = 0; this.nightU = { value: 0 }; this.onBurn = null;
     const n = 8;
     this.list = [];
     for (let i = 0; i < n; i++) {
@@ -67,24 +98,45 @@ export class Balloons {
       const p = t.pointSD(s, d), y = t.heightAt(p.x, p.z) + 34 + rand() * 60;
       const g = new THREE.Group(); g.position.set(p.x, y, p.z);
       const size = 5.5 + rand() * 2.5;
-      const env = new THREE.Mesh(envelope(PALETTES[i % PALETTES.length], i % 3), skin); env.scale.setScalar(size); g.add(env);
-      const b = new THREE.Mesh(basket, basketMat); g.add(b);
-      const fm = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.6), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
-      const flame = new THREE.Mesh(flameG, fm); flame.position.y = -0.9; g.add(flame);
-      group.add(g);
-      this.list.push({ g, flame, x: p.x, y, z: p.z, ph: rand() * 20, spin: (rand() - 0.5) * 0.06 });
+      const burnU = { uBurn: { value: 0 }, uNight: this.nightU };
+      const env = new THREE.Mesh(envelope(PALETTES[i % PALETTES.length], i % 3), glowMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }, burnU, 'mix(1.0, 0.18, smoothstep(0.0, 2.1, vUp))'));
+      env.scale.setScalar(size); g.add(env);
+      g.add(new THREE.Mesh(basket, glowMaterial({ vertexColors: true, roughness: 0.8 }, burnU, 'smoothstep(-4.8, -2.0, vUp) * 0.8')));
+      const flame = new THREE.Group(); flame.position.y = -1.0; flame.visible = false;
+      flame.add(new THREE.Mesh(outerG, outerM), new THREE.Mesh(coreG, coreM)); g.add(flame);
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloT, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+      halo.position.y = 0.2; halo.visible = false; g.add(halo);
+      g.userData.dynamic = true; group.add(g);
+      this.list.push({ g, flame, halo, burnU, x: p.x, y, z: p.z, ph: rand() * 20, spin: (rand() - 0.5) * 0.06, wait: 0.5 + rand() * 9, burn: 0, glow: 0, puffs: 0 });
     }
   }
 
-  setNight(n) { this.skin.emissive.setRGB(0.16 * n, 0.08 * n, 0.03 * n); } // lit from inside by the burner
+  setNight(n) { this.night = n; this.nightU.value = n; }
 
-  update(dt, time) {
+  // each pilot fires when they please: usually one pull of the valve, sometimes a quick run of short ones
+  schedule(b, dt, camera) {
+    if (b.burn > 0) { b.burn -= dt; if (b.burn <= 0) { b.burn = 0; if (b.puffs > 0) b.wait = 0.2 + Math.random() * 0.3; else b.wait = 3 + Math.random() * 13; } return; }
+    b.wait -= dt;
+    if (b.wait > 0) return;
+    if (b.puffs > 0) b.puffs--; else if (Math.random() < 0.3) b.puffs = 1 + Math.floor(Math.random() * 2);
+    b.burn = b.puffs > 0 ? 0.35 + Math.random() * 0.4 : 0.7 + Math.random() * 2.2;
+    if (this.onBurn && camera) this.onBurn(b.g.position, b.burn, camera);
+  }
+
+  update(dt, time, camera = null) {
     for (const b of this.list) {
       b.g.position.set(b.x + Math.sin(time * 0.045 + b.ph) * 14, b.y + Math.sin(time * 0.21 + b.ph) * 2.2, b.z + Math.cos(time * 0.037 + b.ph) * 14);
       b.g.rotation.set(Math.sin(time * 0.5 + b.ph) * 0.025, b.g.rotation.y + b.spin * dt, Math.cos(time * 0.43 + b.ph) * 0.025);
-      const burn = Math.sin(time * 0.9 + b.ph * 3) > 0.55;
-      b.flame.visible = burn;
-      if (burn) b.flame.scale.set(1, 0.8 + Math.random() * 0.5, 1);
+      this.schedule(b, dt, camera);
+      const on = b.burn > 0;
+      b.glow += ((on ? 1 : 0) - b.glow) * Math.min(1, dt * (on ? 14 : 3.5));   // fabric keeps glowing a moment after
+      const flicker = 0.82 + Math.random() * 0.36;
+      b.burnU.uBurn.value = b.glow * (on ? flicker : 1);
+      b.flame.visible = on;
+      if (on) b.flame.scale.set(0.85 + Math.random() * 0.3, 3.2 * flicker * Math.min(1, b.glow * 1.6), 0.85 + Math.random() * 0.3);
+      b.halo.visible = b.glow > 0.02;
+      b.halo.material.opacity = b.burnU.uBurn.value * (0.4 + this.night * 0.15);
+      b.halo.scale.setScalar(4.5 + this.night * 3.5 + (flicker - 1) * 3);
     }
   }
 }

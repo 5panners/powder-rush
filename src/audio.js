@@ -64,6 +64,27 @@ export class Audio {
     s.connect(f); f.connect(g); g.connect(this.sfx); s.start(t, Math.random()); s.stop(t + dur + 0.05);
   }
 
+  // a hot-air balloon's burner: a hard-edged roar with a low rumble under it, `near` 0..1, `pan` -1..1
+  burner(near, pan, dur) {
+    if (!this.ctx || near <= 0.01) return;
+    const c = this.ctx, t = c.currentTime;
+    const out = c.createGain(), p = c.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.exponentialRampToValueAtTime(near, t + 0.07);
+    out.gain.setValueAtTime(near, t + Math.max(0.08, dur));
+    out.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.3);
+    out.connect(p); p.connect(this.sfx);
+    // distance takes the top off the sound
+    const air = c.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 700 + near * 6000; air.connect(out);
+    for (const [type, freq, q, gain] of [['bandpass', 950, 0.5, 0.9], ['lowpass', 220, 0.9, 0.7], ['highpass', 2600, 0.7, 0.22]]) {
+      const s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+      s.buffer = this.noise; s.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.value = gain;
+      s.connect(f); f.connect(g); g.connect(air); s.start(t, Math.random()); s.stop(t + dur + 0.35);
+    }
+    this.hit(1900, 0.05, near * 0.25, 'square', 0.4);   // the valve cracking open
+  }
+
   event(e) {
     switch (e.type) {
       case 'land': this.noiseHit(0.25, Math.min(1, 0.3 + (e.impact || 0) / 15), 300); this.hit(70, 0.25, 0.5, 'sine', 0.5); if (e.stomp) this.hit(880, 0.12, 0.12, 'triangle'); break;

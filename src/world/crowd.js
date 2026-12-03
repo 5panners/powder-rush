@@ -1,12 +1,12 @@
 // Spectators: proportioned people in winter kit with two-part arms. Each one is an instance with its own colours,
 // build and habit (watching, clapping, waving, cheering, filming, fist pumping); all motion runs in the vertex shader.
-// Zones switch between a detailed and a simple body by distance and disappear far away.
+// Each person picks a detailed, middling or simple body by their own distance, from a handful of instanced meshes.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from '../util/math.js';
 
 const JACKET = 0, PANTS = 1, HAT = 2, SKIN = 3, DARK = 4, ACCENT = 5, WHITE = 6, HAIR = 7, GLOVE = 8;
-const NEAR = 48, FAR = 520;
+const NEAR = 24, MID = 85, FAR = 520;
 
 // aArm: -1 / +1 for that side's arm. aSeg: 0 upper arm, 1 forearm and hand, 2 something held (follows the hand, stays upright).
 function part(g, kind, x, y, z, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0, arm = 0, seg = 0) {
@@ -62,6 +62,26 @@ function personNear(flag) {
     p.push(part(tube(0.012, 0.012, 1.1, 5), DARK, 0.277, 1.2, 0.008, 1, 1, 1, 0, 0, 0, 1, 2));
     p.push(part(box, ACCENT, 0.5, 1.58, 0.008, 0.44, 0.3, 0.012, 0, 0, 0, 1, 2));
     p.push(part(box, WHITE, 0.5, 1.58, 0.008, 0.442, 0.08, 0.016, 0, 0, 0, 1, 2));
+  }
+  return mergeGeometries(p);
+}
+
+function personMid(flag) {
+  const ball = new THREE.SphereGeometry(1, 6, 4), box = new THREE.BoxGeometry(1, 1, 1);
+  const p = [];
+  for (const s of [-1, 1]) {
+    p.push(part(tube(0.084, 0.058, 0.86, 5), PANTS, s * 0.1, 0.48, 0));
+    p.push(part(box, DARK, s * 0.11, 0.05, 0.035, 0.14, 0.1, 0.25));
+    p.push(part(tube(0.075, 0.056, 0.34, 5), JACKET, s * 0.245, 1.22, 0, 1, 1, 1, 0, 0, s * 0.12, s, 0));
+    p.push(part(tube(0.056, 0.044, 0.28, 5), JACKET, s * 0.27, 0.945, 0, 1, 1, 1, 0, 0, s * 0.05, s, 1));
+    p.push(part(box, GLOVE, s * 0.277, 0.775, 0.008, 0.07, 0.11, 0.08, 0, 0, 0, s, 1));
+  }
+  p.push(part(lathe([[0.165, 0.88], [0.156, 1.02], [0.2, 1.28], [0.17, 1.4], [0.07, 1.46]], 7), JACKET, 0, 0, 0, 1.05, 1, 0.66));
+  p.push(part(ball, SKIN, 0, 1.58, 0.005, 0.1, 0.125, 0.105));
+  p.push(part(new THREE.SphereGeometry(0.118, 7, 3, 0, Math.PI * 2, 0, Math.PI * 0.55), HAT, 0, 1.62, -0.012, 1, 1.05, 1.04, -0.14));
+  if (flag) {
+    p.push(part(box, DARK, 0.277, 1.2, 0.008, 0.02, 1.1, 0.02, 0, 0, 0, 1, 2));
+    p.push(part(box, ACCENT, 0.5, 1.58, 0.008, 0.44, 0.3, 0.012, 0, 0, 0, 1, 2));
   }
   return mergeGeometries(p);
 }
@@ -139,7 +159,7 @@ const HATS = [0x23262c, 0x23262c, 0x1f2a3d, 0x8c2f2b, 0xd8d6cf, 0xb98a2e, 0x2c52
 export class Crowd {
   constructor(group, seed) {
     this.group = group; this.rand = mulberry32(seed + 404);
-    this.zones = new Map(); this.list = [];
+    this.zones = new Map();
     this.u = { uTime: { value: 0 }, uCheer: { value: 0.1 } };
     this.mat = crowdMaterial(this.u);
   }
@@ -154,49 +174,72 @@ export class Crowd {
   }
 
   build() {
-    const rand = this.rand;
-    const geos = [personNear(false), personNear(true), personFar()];
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    const rand = this.rand, people = [...this.zones.values()].flat(), n = people.length;
+    this.count = n;
     const pick = (a) => a[Math.floor(rand() * a.length)];
-    for (const people of this.zones.values()) {
-      const n = people.length;
-      const data = { j: new Float32Array(n * 3), p: new Float32Array(n * 3), h: new Float32Array(n * 3), a: new Float32Array(n * 3), mood: new Float32Array(n * 4) };
-      const mats = people.map(([x, y, z, hd, sc, habit], i) => {
-        c.setHex(pick(JACKETS)).toArray(data.j, i * 3); c.setHex(pick(PANTSC)).toArray(data.p, i * 3);
-        c.setHex(pick(HATS)).toArray(data.h, i * 3); c.setHex(pick(HATS)).toArray(data.a, i * 3);
-        data.mood.set([rand() * 40, habit ?? rand(), habit == null ? rand() : 0.02, rand() * (habit == null ? 1 : 0.6)], i * 4);
-        return m.compose(p.set(x, y, z), q.setFromAxisAngle(up, hd), s.set(sc * (0.9 + rand() * 0.22), sc * (0.95 + rand() * 0.1), sc * (0.9 + rand() * 0.2))).clone();
-      });
-      const make = (geo, ids) => {
-        const g = new THREE.BufferGeometry();
-        for (const k of Object.keys(geo.attributes)) g.setAttribute(k, geo.attributes[k]);
-        const take = (src, size) => new THREE.InstancedBufferAttribute(new Float32Array(ids.flatMap((i) => Array.from(src.subarray(i * size, i * size + size)))), size);
-        g.setAttribute('iJacket', take(data.j, 3)); g.setAttribute('iPants', take(data.p, 3)); g.setAttribute('iHat', take(data.h, 3)); g.setAttribute('iAccent', take(data.a, 3)); g.setAttribute('iMood', take(data.mood, 4));
-        const im = new THREE.InstancedMesh(g, this.mat, ids.length);
-        ids.forEach((i, k) => im.setMatrixAt(k, mats[i]));
-        im.computeBoundingSphere(); im.boundingSphere.radius += 1.5; im.receiveShadow = true;
-        this.group.add(im);
-        return im;
-      };
-      const all = people.map((_, i) => i), flags = all.filter((i) => i % 14 === 4 && people[i][5] == null), plain = all.filter((i) => !flags.includes(i));
-      for (const i of flags) data.mood.set([0.52, 0.02], i * 4 + 1);   // flag bearers wave, and start early
-      const near = [make(geos[0], plain)]; if (flags.length) near.push(make(geos[1], flags));
-      for (const im of near) im.castShadow = true;
-      const far = make(geos[2], all);
-      const centre = far.boundingSphere.center.clone(), radius = far.boundingSphere.radius;
-      this.list.push({ near, far, centre, radius });
-    }
-    this.count = [...this.zones.values()].reduce((a, z) => a + z.length, 0);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    // everything about each person, kept on the CPU and copied into whichever level of detail they are in
+    const all = this.data = { matrix: new Float32Array(n * 16), j: new Float32Array(n * 3), p: new Float32Array(n * 3), h: new Float32Array(n * 3), a: new Float32Array(n * 3), mood: new Float32Array(n * 4), pos: new Float32Array(n * 3), flag: new Uint8Array(n) };
+    people.forEach(([x, y, z, hd, sc, habit], i) => {
+      c.setHex(pick(JACKETS)).toArray(all.j, i * 3); c.setHex(pick(PANTSC)).toArray(all.p, i * 3);
+      c.setHex(pick(HATS)).toArray(all.h, i * 3); c.setHex(pick(HATS)).toArray(all.a, i * 3);
+      all.mood.set([rand() * 40, habit ?? rand(), habit == null ? rand() : 0.02, rand() * (habit == null ? 1 : 0.6)], i * 4);
+      if (i % 14 === 4 && habit == null) { all.flag[i] = 1; all.mood.set([0.52, 0.02], i * 4 + 1); }   // flag bearers wave, and start early
+      m.compose(p.set(x, y, z), q.setFromAxisAngle(up, hd), s.set(sc * (0.9 + rand() * 0.22), sc * (0.95 + rand() * 0.1), sc * (0.9 + rand() * 0.2))).toArray(all.matrix, i * 16);
+      all.pos.set([x, y, z], i * 3);
+    });
+    const flags = all.flag.reduce((a, b) => a + b, 0);
+    const make = (geo, cap, shadows) => {
+      const g = new THREE.BufferGeometry();
+      for (const k of Object.keys(geo.attributes)) g.setAttribute(k, geo.attributes[k]);
+      const attr = (size) => new THREE.InstancedBufferAttribute(new Float32Array(cap * size), size).setUsage(THREE.DynamicDrawUsage);
+      const att = { j: attr(3), p: attr(3), h: attr(3), a: attr(3), mood: attr(4) };
+      g.setAttribute('iJacket', att.j); g.setAttribute('iPants', att.p); g.setAttribute('iHat', att.h); g.setAttribute('iAccent', att.a); g.setAttribute('iMood', att.mood);
+      const im = new THREE.InstancedMesh(g, this.mat, cap);
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      im.frustumCulled = false; im.count = 0; im.castShadow = shadows; im.receiveShadow = true;
+      this.group.add(im);
+      return { im, att, used: 0 };
+    };
+    this.lods = {
+      near: make(personNear(false), n, true), nearFlag: make(personNear(true), flags || 1, true),
+      mid: make(personMid(false), n, true), midFlag: make(personMid(true), flags || 1, true),
+      far: make(personFar(), n, false),
+    };
+    this.last = new THREE.Vector3(1e9, 0, 0); this.lastDir = new THREE.Vector3(); this.dir = new THREE.Vector3();
   }
 
-  update(time, cheer, cam) {
+  // re-sort people into levels of detail when the camera has moved or turned enough to matter.
+  // Nobody is dropped for being behind the camera (the TV camera still sees them); they just get the cheaper body.
+  sort(camera) {
+    const cam = camera.position, dir = this.dir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    if (this.last.distanceToSquared(cam) < 4 && this.lastDir.dot(dir) > 0.97) return;
+    this.last.copy(cam); this.lastDir.copy(dir);
+    const d = this.data, L = this.lods, list = Object.values(L);
+    for (const l of list) l.used = 0;
+    for (let i = 0; i < this.count; i++) {
+      const dx = d.pos[i * 3] - cam.x, dy = d.pos[i * 3 + 1] - cam.y, dz = d.pos[i * 3 + 2] - cam.z;
+      const dd = dx * dx + dy * dy + dz * dz;
+      if (dd > FAR * FAR) continue;
+      const ahead = dx * dir.x + dy * dir.y + dz * dir.z;
+      const seen = dd < 64 || (ahead > 0 && ahead * ahead > dd * 0.2);
+      const l = dd < NEAR * NEAR && seen ? (d.flag[i] ? L.nearFlag : L.near) : dd < MID * MID ? (d.flag[i] ? L.midFlag : L.mid) : L.far;
+      const k = l.used++;
+      l.im.instanceMatrix.array.set(d.matrix.subarray(i * 16, i * 16 + 16), k * 16);
+      for (const key of ['j', 'p', 'h', 'a']) { const to = l.att[key].array, from = d[key]; to[k * 3] = from[i * 3]; to[k * 3 + 1] = from[i * 3 + 1]; to[k * 3 + 2] = from[i * 3 + 2]; }
+      l.att.mood.array.set(d.mood.subarray(i * 4, i * 4 + 4), k * 4);
+    }
+    for (const l of list) {
+      l.im.count = l.used; l.im.visible = l.used > 0;
+      for (const [attr, size] of [[l.im.instanceMatrix, 16], ...Object.values(l.att).map((a) => [a, a.itemSize])]) {
+        attr.clearUpdateRanges(); attr.addUpdateRange(0, Math.max(1, l.used) * size); attr.needsUpdate = true;
+      }
+    }
+  }
+
+  update(time, cheer, camera) {
     this.u.uTime.value = time;
     this.u.uCheer.value += (Math.min(1, 0.12 + cheer) - this.u.uCheer.value) * 0.05;
-    if (!cam) return;
-    for (const z of this.list) {
-      const d = z.centre.distanceTo(cam) - z.radius;
-      for (const m of z.near) m.visible = d < NEAR;
-      z.far.visible = d >= NEAR && d < FAR;
-    }
+    if (camera) this.sort(camera);
   }
 }

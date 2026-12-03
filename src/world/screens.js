@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { fmtTime } from '../util/math.js';
 
-const FEED_W = 640, FEED_H = 360, FEED_HZ = 20, VIEW_DIST = 320;
+const FEED_W = 640, FEED_H = 360, FEED_HZ = 15, VIEW_DIST = 320;
 
 const SHADER = {
   vertexShader: `varying vec2 vUv; varying float vFogD;

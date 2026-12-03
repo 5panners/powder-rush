@@ -8,6 +8,7 @@ import { Village } from './village.js';
 import { CableCar } from './cablecar.js';
 import { Balloons } from './balloons.js';
 import { Screens } from './screens.js';
+import { bakeStatic } from './bake.js';
 import { Crowd } from './crowd.js';
 import { buildFinishArena } from './finish.js';
 
@@ -181,6 +182,8 @@ export class Props {
     this.nightLights.push({ mat: this.village.lampMat, day: 0.25, night: 7 });
     this.windU = { uTime: { value: 0 } };
     buildDressing(track, this.group, this.windU);
+    for (const a of this.animated) a.obj.userData.dynamic = true;
+    this.baked = bakeStatic(this.group, new Set([...(this.startLights || []), ...this.nightLights.map((l) => l.mat)]));
   }
 
   hashKey(x, z) { return `${Math.floor(x / 8)},${Math.floor(z / 8)}`; }
@@ -195,9 +198,8 @@ export class Props {
 
   buildTrees() {
     const t = this.track, rand = this.rand;
-        const hues = [[0.07, 0.13, 0.12], [0.085, 0.15, 0.12], [0.065, 0.12, 0.13]]; // distant trees, matched to the boughs plus their snow
     const tints = [[1, 1, 1], [1.08, 1.06, 0.98], [0.88, 0.94, 1.0]];
-    const geos = tints.map((h, i) => treeGeometry(mulberry32(i + 1), h)), lowGeos = hues.map((h) => treeLowGeometry(h));
+    const geos = tints.map((h, i) => treeGeometry(mulberry32(i + 1), h));
     this.treeU = { uTreeCam: { value: new THREE.Vector3() }, uSwitch: { value: 170 }, uBand: { value: 25 }, uFar: { value: 1100 } };
     const mat = treeFadeMaterial(this.treeU, false), matLow = treeFadeMaterial(this.treeU, true);
     const byChunk = new Map();
@@ -228,23 +230,30 @@ export class Props {
       count++;
     }
     this.treeChunks = [];
-    for (const lists of byChunk.values()) lists.forEach((list, gi) => {
-      if (!list.length) return;
-      const hi = new THREE.InstancedMesh(geos[gi], mat, list.length), lo = new THREE.InstancedMesh(lowGeos[gi], matLow, list.length);
-      list.forEach((mm, i) => { hi.setMatrixAt(i, mm); lo.setMatrixAt(i, mm); });
-      hi.castShadow = true; hi.receiveShadow = true; lo.receiveShadow = true;
-      hi.computeBoundingSphere(); lo.computeBoundingSphere();
-      this.group.add(hi, lo);
-      const c = hi.boundingSphere.center;
-      this.treeChunks.push({ hi, lo, x: c.x, z: c.z, r: hi.boundingSphere.radius });
-    });
+    // near: a detailed mesh per variant; far: one low mesh per chunk, the variants told apart by instance colour
+    const lowGeo = treeLowGeometry([0.075, 0.133, 0.123]), shades = [[1, 1, 1], [1.12, 1.1, 0.98], [0.88, 0.92, 1.02]].map((c) => new THREE.Color(...c));
+    for (const lists of byChunk.values()) {
+      const total = lists[0].length + lists[1].length + lists[2].length;
+      const lo = new THREE.InstancedMesh(lowGeo, matLow, total), his = [];
+      let k = 0;
+      lists.forEach((list, gi) => {
+        if (!list.length) return;
+        const hi = new THREE.InstancedMesh(geos[gi], mat, list.length);
+        list.forEach((mm, i) => { hi.setMatrixAt(i, mm); lo.setMatrixAt(k, mm); lo.setColorAt(k, shades[gi]); k++; });
+        hi.castShadow = true; hi.receiveShadow = true; hi.computeBoundingSphere();
+        this.group.add(hi); his.push(hi);
+      });
+      lo.receiveShadow = true; lo.computeBoundingSphere(); this.group.add(lo);
+      const c = lo.boundingSphere.center;
+      this.treeChunks.push({ his, lo, x: c.x, z: c.z, r: lo.boundingSphere.radius });
+    }
     this.treeCount = count;
   }
 
   buildRocks() {
     const t = this.track, rand = this.rand;
     // boulders: displaced, smooth-shaded, grey granite with snow lying only on their tops
-    const g = new THREE.IcosahedronGeometry(1, 3);
+    const g = new THREE.IcosahedronGeometry(1, 2);
     const p = g.attributes.position;
     const rn = mulberry32(77);
     const bumps = Array.from({ length: 7 }, () => [new THREE.Vector3(rn() - 0.5, rn() - 0.5, rn() - 0.5).normalize(), 0.15 + rn() * 0.25]);
@@ -536,7 +545,7 @@ export class Props {
     const sw = u.uSwitch.value + u.uBand.value, far = u.uFar.value;
     for (const c of this.treeChunks) {
       const d = Math.hypot(c.x - cam.x, c.z - cam.z);
-      c.hi.visible = d - c.r < sw;
+      for (const hi of c.his) hi.visible = d - c.r < sw;
       c.lo.visible = d + c.r > u.uSwitch.value - u.uBand.value && d - c.r < far;
     }
   }
@@ -546,7 +555,7 @@ export class Props {
     for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
     for (const a of this.animated) if (a.type === 'flag') a.obj.rotation.y = a.base + Math.sin(time * 3 + a.ph) * 0.35;
     this.cableCar.update(dt || 0, time);
-    this.balloons.update(dt || 0, time);
+    this.balloons.update(dt || 0, time, camera);
     this.crowd.update(time, cheer, camera);
   }
 }
