@@ -218,13 +218,14 @@ export function buildPeaks(track, noise, rand) {
       const fall = Math.max(0, 1 - r); const shape = fall * fall * (3 - 2 * fall);
       let rid = 0, a = 1, f = 2.2, w = 1;
       for (let o = 0; o < 6; o++) { let v = 1 - Math.abs(noise(x * f + ox, z * f + oz)); v *= v * w; w = Math.min(1, v * 1.7); rid += v * a; a *= 0.5; f *= 2.05; }
-      p.setY(k, shape * height * (0.55 + 0.6 * rid));
+      // the square's flat rim dives out of sight so it never reads as a grey slab on the horizon
+      p.setY(k, shape * height * (0.55 + 0.6 * rid) - smoothstep(0.7, 1.0, r) * 1400);
     }
     g.computeVertexNormals();
     const nrm = g.attributes.normal;
     for (let k = 0; k < p.count; k++) {
       const y = p.getY(k) / height, ny = nrm.getY(k);
-      const snow = smoothstep(0.62, 0.78, ny + y * 0.25) * smoothstep(0.08, 0.25, y);
+      const snow = smoothstep(0.62, 0.78, ny + Math.max(0, y) * 0.25) * smoothstep(0.08, 0.25, y);
       const r0 = 0.30, g0 = 0.29, b0 = 0.30;
       col[k * 3] = r0 + (0.94 - r0) * snow; col[k * 3 + 1] = g0 + (0.96 - g0) * snow; col[k * 3 + 2] = b0 + (1.0 - b0) * snow;
     }

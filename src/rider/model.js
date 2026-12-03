@@ -114,6 +114,17 @@ export class RiderModel {
 
   setVisible(v) { this.root.visible = v; }
 
+  // fade out a rider that is right in front of the lens, so it never fills the screen
+  setFade(a) {
+    if (a === this.fade) return;
+    this.fade = a;
+    if (!this.allMats) { const set = new Set(); this.root.traverse((o) => { if (o.material) set.add(o.material); }); this.allMats = [...set]; }
+    const see = a > 0.02, tr = a < 0.999;
+    this.root.visible = see;
+    for (const m of this.allMats) { if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; } m.opacity = a; m.depthWrite = !tr; }
+    this.root.traverse((o) => { if (!o.isMesh) return; o.userData.cs ??= o.castShadow; o.castShadow = see && o.userData.cs; });
+  }
+
   update(st, dt) {
     this.time += dt;
     const p = this.p, v = this.v;

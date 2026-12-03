@@ -18,7 +18,7 @@ import { Hud } from './ui/hud.js';
 import { ChaseCam, CAM_MODES } from './game/camera.js';
 import { Race } from './game/race.js';
 import { Net } from './net/net.js';
-import { mulberry32, fmtTime, ordinal, makeNoise2D } from './util/math.js';
+import { mulberry32, fmtTime, ordinal, makeNoise2D, smoothstep } from './util/math.js';
 
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
@@ -420,6 +420,13 @@ class App {
         if (race.phase === 'grid' && race.raceTime < -3.6) this.chase.flyover(dt, race.track, this.time, L.st);
         else { if (this.chase.wasFly) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : 0 }); }
         this.chase.wasFly = race.phase === 'grid' && race.raceTime < -3.6;
+        // rivals that pass through the camera fade out instead of filling the screen
+        const cp = this.camera.position;
+        for (const r of race.riders) {
+          if (r === L) continue;
+          const dx = r.st.x - cp.x, dy = r.st.y + 0.9 - cp.y, dz = r.st.z - cp.z;
+          r.model.setFade(smoothstep(1.6, 3.6, Math.sqrt(dx * dx + dy * dy + dz * dz)));
+        }
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
         this.hud.update(race, this.camera);
       }
