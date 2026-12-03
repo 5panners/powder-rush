@@ -175,13 +175,13 @@ export class SkySystem {
     const useMoon = el < -0.05;
     this.lightDir = useMoon ? moonDir : sunDir;
     this.sun.color.copy(useMoon ? new THREE.Color(0x9fb4e0) : k.sun);
-    this.sun.intensity = (useMoon ? k.si : k.si * smoothstep(-0.05, 0.08, el)) * (1 - overcast * 0.85);
-    this.hemi.color.copy(k.sky); this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.9);
+    this.sun.intensity = (useMoon ? k.si * 2.1 : k.si * smoothstep(-0.05, 0.08, el)) * (1 - overcast * 0.85); // a bright full moon
+    this.hemi.color.copy(k.sky); this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.9) * (1 + night * 0.45);
     this.fog.color.copy(grey(k.fog, overcast * 0.6));
     // snowfall closes the view in fast: density grows faster than the weather's fog factor, capped so the course stays readable
     this.fog.density = Math.min(0.0035, 0.000085 * Math.pow(w.fog, 2.4));
     u.uHor.value.lerp(this.fog.color, overcast * 0.75);
-    this.exposure = k.exp;
+    this.exposure = k.exp * (1 + night * 0.18);
     this.shared.uSunColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity * 0.5);
     if (force || Math.abs(h - this.lastEnvHour) > 0.25) this.updateEnv(h);
   }

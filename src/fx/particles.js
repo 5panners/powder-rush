@@ -19,10 +19,13 @@ uniform vec3 uLight;
 void main(){
   vec2 c = gl_PointCoord - 0.5; float r = length(c);
   if (r > 0.5) discard;
-  float soft = mix(smoothstep(0.5, 0.0, r), smoothstep(0.5, 0.32, r), vHard);
+  // grains are crisp; mist is a faint, ragged puff, never a ball
+  float ang = atan(c.y, c.x);
+  float ragged = r * (1.0 + 0.22 * sin(ang * 5.0 + vColor.r * 40.0) + 0.14 * sin(ang * 9.0 + 2.0));
+  float soft = mix(pow(smoothstep(0.52, 0.0, ragged), 2.0) * 0.8, smoothstep(0.5, 0.32, r), vHard);
   float shade = mix(0.8 + 0.35 * (0.5 - c.y), 0.9 + 0.5 * (0.3 - c.y - c.x * 0.3), vHard);
   vec3 tint = mix(vec3(0.74, 0.83, 0.98), vec3(1.0), smoothstep(-0.3, 0.25, -c.y));
-  gl_FragColor = vec4(vColor * tint * uLight * shade, vAlpha * soft);
+  gl_FragColor = vec4(vColor * mix(vec3(1.0), tint * shade, vHard) * uLight * mix(0.97, 1.0, vHard), vAlpha * soft);
 }`;
 
 class Pool {
@@ -137,7 +140,7 @@ export class Particles {
         const kind = rnd();
         if (kind < 0.6) this.snow.spawn(x, st.y + 0.08, z, vx, up, vz, 0.5 + rnd() * 0.45, 0.025 + rnd() * 0.04, 0.01, 0.95, 1, 1, 1, 1.1, 9);
         else if (kind < 0.82) this.snow.spawn(x, st.y + 0.1, z, vx * 0.8, up * 0.8, vz * 0.8, 0.35 + rnd() * 0.35, 0.09 + rnd() * 0.06, 0.03, 0.85, 1, 1, 1, 1.6, 8);
-        else this.snow.spawn(x, st.y + 0.2, z, vx * 0.55, up * 0.5, vz * 0.55, 0.55 + rnd() * 0.6, 0.3, 1.1 + carve * 1.6, 0.22 + carve * 0.3, 0.97, 0.98, 1, 2.2, 1);
+        else this.snow.spawn(x, st.y + 0.2, z, vx * 0.55, up * 0.5, vz * 0.55, 0.55 + rnd() * 0.6, 0.4, 1.5 + carve * 1.8, 0.2 + carve * 0.26, 0.97, 0.98, 1, 2.2, 1);
       }
       if (powder && sp > 6 && rnd() < dt * 18 * this.q) this.snow.spawn(st.x - fx * 0.8, st.y + 0.4, st.z - fz * 0.8, st.vx * 0.1, 1 + rnd(), st.vz * 0.1, 2.2, 0.8, 3.5, 0.45, 1, 1, 1, 0.8, -0.1);
     }

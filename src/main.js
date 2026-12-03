@@ -508,7 +508,7 @@ class App {
           if (r === L) continue;
           const dx = r.st.x - cp.x, dy = r.st.y + 0.9 - cp.y, dz = r.st.z - cp.z;
           const dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          r.model.setFade(smoothstep(1.6, 3.6, dd));
+          r.model.setFade(smoothstep(1.3, 2.3, dd)); // a short band, so the dither is rarely seen
           r.model.setDetail(dd < 30);
         }
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
@@ -529,6 +529,7 @@ class App {
     this.props.setNight(this.sky.night);
     this.renderer.toneMappingExposure = this.sky.exposure;
     const pl = this.sky.hemi.color.clone().multiplyScalar(this.sky.hemi.intensity * 0.75).add(this.sky.sun.color.clone().multiplyScalar(this.sky.sun.intensity * 0.22));
+    pl.multiplyScalar(1 + this.sky.night * 1.5); // thrown snow must not read darker than the snow it came from
     this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);
     this.particles.update(dt, this.camera.position, this.weather, this.time);
     this.world?.terrain.update(this.camera.position, this.q.lod);
