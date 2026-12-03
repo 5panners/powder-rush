@@ -68,5 +68,17 @@ export class ChaseCam {
     this.cam.lookAt(this.look);
     if (this.cam.fov !== 60) { this.cam.fov = 60; this.cam.updateProjectionMatrix(); }
   }
+  // rider select: a steady full-body shot, shifted right so the rider clears a panel covering `covered` of the width
+  showcase(track, st, heading, covered) {
+    const w = window.innerWidth, h = window.innerHeight, free = Math.max(0.2, 1 - covered);
+    const dist = Math.max(3.9, 1.5 / (free * (w / h) * Math.tan(THREE.MathUtils.degToRad(19)) * 2));
+    const x = st.x - Math.sin(heading) * dist, z = st.z - Math.cos(heading) * dist;
+    this.cam.position.set(x, Math.max(st.y + 1.35, track.heightAt(x, z) + 0.7), z);
+    this.look.set(st.x, st.y + 0.85, st.z);
+    this.cam.lookAt(this.look);
+    this.cam.fov = 38;
+    this.cam.setViewOffset(w, h, -covered * w / 2, 0, w, h);   // also updates the projection
+    this.init = false;
+  }
   reset() { this.init = false; }
 }

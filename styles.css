@@ -20,6 +20,20 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1424; col
 .hint { position: fixed; right: 3vw; bottom: 3vh; color: var(--mute); font-size: 13px; text-align: right; }
 .panel { background: rgba(8, 16, 32, 0.72); border: 1px solid var(--line); border-radius: 18px; padding: 22px 26px; width: min(760px, 94vw); max-height: 92vh; overflow: auto; backdrop-filter: blur(14px); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4); }
 .panel.wide { width: min(1100px, 96vw); }
+/* rider select: panel docked left, the rider stands in the open space on the right */
+.screen.side { padding: 3vh 2vw; }
+.screen.side .panel.wide { width: clamp(420px, 56vw, 760px); max-height: 94vh; padding: 18px 20px; }
+.screen.side .grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.screen.side .grid.boards { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+.screen.side .card { padding: 8px; }
+.screen.side .card .nm { font-size: 15px; }
+.screen.side .card .st { font-size: 11px; margin-bottom: 5px; }
+.screen.side .card .sw { height: 5px; margin-bottom: 5px; }
+.screen.side .bars { gap: 0 6px; font-size: 10px; line-height: 12px; }
+.screen.side .bars i { height: 4px; }
+.screen.side h2 { font-size: 23px; margin-bottom: 8px; }
+.screen.side h3 { margin: 10px 0 6px; font-size: 13px; }
+.screen.side .panel > .row { position: sticky; bottom: -18px; margin: 8px -4px -8px; padding: 8px 4px; background: rgba(8, 16, 32, 0.96); }
 .panel.narrow { width: min(380px, 94vw); display: flex; flex-direction: column; gap: 8px; }
 h2 { margin: 0 0 12px; font-size: 28px; font-style: italic; }
 h3 { margin: 16px 0 8px; font-size: 15px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--mute); }

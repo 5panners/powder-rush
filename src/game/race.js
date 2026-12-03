@@ -138,6 +138,13 @@ export class Race {
       }
       if (this.role !== 'client') this.checkEnd();
     }
+    // the finish crowd gets louder as riders come through, and confetti flies when one crosses
+    const L = this.track.L;
+    if (this.riders.some((r) => r.st.s > L - 130 && r.st.s < L + 60)) this.cheer = Math.max(this.cheer || 0, 0.55);
+    for (const r of this.riders) {
+      if (r.st.s >= L && r.lastS !== undefined && r.lastS < L) for (const side of [-1, 1]) { const c = this.track.pointSD(L, side * (this.track.widthAt(L) - 1)); this.app.particles.confetti(c.x, this.track.heightAt(c.x, c.z) + 1, c.z, -side * Math.cos(c.th), side * Math.sin(c.th)); }
+      r.lastS = r.st.s;
+    }
     // models, fx
     for (const r of this.riders) {
       r.model.update(r.st, dt);

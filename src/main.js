@@ -285,10 +285,11 @@ class App {
 
   showPreview(on) {
     if (this.preview) { this.scene.remove(this.preview.root); this.preview = null; }
-    if (!on || !this.world) return;
+    if (!on || !this.world) { if (this.camera.view?.enabled) this.camera.clearViewOffset(); return; }
     const r = RIDERS.find((x) => x.id === this.profile.rider), b = BOARDS.find((x) => x.id === this.profile.board);
     this.preview = new RiderModel(r, b);
-    const p = this.world.track.centreAt(-14, 0);
+    const p = this.world.track.centreAt(22, 0);   // below the start, so the gate is behind the camera
+    this.previewHeading = p.th;
     this.previewSt = { x: p.x, y: p.y, z: p.z, yaw: p.th, pitch: 0, roll: 0, mode: 'ground', nx: 0, ny: 1, nz: 0, edge: 0, crouch: 0.25, grab: -1, speed: 0, switch: false, spinVel: 0 };
     const n = this.world.track.normalAt(p.x, p.z); this.previewSt.nx = n.x; this.previewSt.ny = n.y; this.previewSt.nz = n.z;
     this.scene.add(this.preview.root);
@@ -514,16 +515,22 @@ class App {
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
         this.hud.update(race, this.camera);
       }
-      this.props.update(dt, this.time, race.cheer || 0);
+      this.props.update(dt, this.time, race.cheer || 0, this.camera.position);
       if (race.cheer) race.cheer = Math.max(0, race.cheer - dt * 0.08);
     } else if (!race && this.world) {
-      if (this.preview) { this.preview.update(this.previewSt, dt); this.chase.flyover(dt, this.world.track, this.time, this.previewSt); }
+      if (this.preview) {
+        // the rider turns slowly in the space beside the panel
+        this.previewSt.yaw = this.previewHeading + Math.PI * 0.5 + this.time * 0.55;
+        this.preview.update(this.previewSt, dt);
+        const panel = document.querySelector('#riders .panel').getBoundingClientRect();
+        this.chase.showcase(this.world.track, this.previewSt, this.previewHeading, panel.right / Math.max(1, window.innerWidth));
+      }
       else this.chase.flyover(dt, this.world.track, this.time, null);
-      this.props.update(dt, this.time, 0);
+      this.props.update(dt, this.time, 0, this.camera.position);
       if (this.screen === 'lobby') this.lobbyInfo?.();
     }
     // world systems
-    const focus = race?.local ? race.local.st : { x: this.camera.position.x, y: this.camera.position.y - 20, z: this.camera.position.z };
+    const focus = race?.local ? race.local.st : this.preview ? this.previewSt : { x: this.camera.position.x, y: this.camera.position.y - 20, z: this.camera.position.z };
     this.camera.updateMatrixWorld();
     this.sky.update(dt, this.camera, focus);
     this.props.setNight(this.sky.night);

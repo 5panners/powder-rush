@@ -56,7 +56,7 @@ export function buildDressing(track, group, uniforms) {
   const posts = [];
 
   // sponsor fences where the crowd would be: start, each checkpoint, the run into the finish
-  const zones = [[-34, 45], ...t.checkpoints.map((s) => [s - 16, s + 18]), [t.L - 90, t.L - 32]];
+  const zones = [[-34, 45], ...t.checkpoints.map((s) => [s - 16, s + 18]), [t.L - 90, t.L - 32]]; // fans stand just behind these
   for (const [a, b] of zones) for (const side of [-1, 1]) group.add(fence(t, a, b, side, 2.6, 0.12, 0.95, 12, banner, posts));
 
   // netting on the outside of sharp bends

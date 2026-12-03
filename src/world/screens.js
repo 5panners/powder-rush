@@ -92,6 +92,19 @@ export class Screens {
 
   setNight(n) { this.night = n; }
 
+  // the digital clock on the finish arch
+  setClock(canvas, texture) { this.clock = { canvas, texture, text: '' }; this.drawClock(null); }
+  drawClock(race) {
+    const c = this.clock; if (!c) return;
+    const text = fmtTime(race ? Math.max(0, race.raceTime) : 0);
+    if (text === c.text) return;
+    c.text = text;
+    const x = c.canvas.getContext('2d');
+    x.fillStyle = '#07090d'; x.fillRect(0, 0, 384, 112);
+    x.fillStyle = '#ffb627'; x.font = '800 78px ui-monospace, Menlo, monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 192, 60, 360);
+    c.texture.needsUpdate = true;
+  }
+
   announce(text) { this.call = text; this.callT = 3; }
 
   draw(race) {
@@ -159,7 +172,7 @@ export class Screens {
     if (!race) this.uniforms.uLive.value = 0;
     if (!visible) return;
     this.tOver -= dt; this.tFeed -= dt;
-    if (this.tOver <= 0) { this.tOver = 0.2; this.draw(race); }
+    if (this.tOver <= 0) { this.tOver = 0.1; this.drawClock(race); if ((this.slow = !this.slow)) this.draw(race); }
     if (!race) return;
     this.direct(dt, race);
     if (this.tFeed > 0) return;

@@ -159,6 +159,16 @@ export class Particles {
     }
   }
 
+  // paper streamers blasted up and inward from a cannon
+  confetti(x, y, z, dx, dz) {
+    const c = new THREE.Color();
+    for (let i = 0; i < 220 * this.q; i++) {
+      c.setHSL(Math.random(), 0.85, 0.55);
+      const up = 9 + Math.random() * 9, in_ = 2 + Math.random() * 9;
+      this.snow.spawn(x, y, z, dx * in_ + (Math.random() - 0.5) * 5, up, dz * in_ + (Math.random() - 0.5) * 5, 2.2 + Math.random() * 1.6, 0.07 + Math.random() * 0.06, 0, 1, c.r, c.g, c.b, 1.3, 4.5);
+    }
+  }
+
   firework(x, y, z) {
     const c = new THREE.Color().setHSL(Math.random(), 0.9, 0.6);
     for (let i = 0; i < 90; i++) {

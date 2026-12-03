@@ -8,6 +8,8 @@ import { Village } from './village.js';
 import { CableCar } from './cablecar.js';
 import { Balloons } from './balloons.js';
 import { Screens } from './screens.js';
+import { Crowd } from './crowd.js';
+import { buildFinishArena } from './finish.js';
 
 // Spruce foliage, painted once: a snow-laden bough (left three quarters) and a solid dark needle patch
 // (right quarter) for the trunk and the shaded core.
@@ -512,39 +514,17 @@ export class Props {
 
   buildFinish() {
     const t = this.track, L = t.L;
-    this.gate(L, 'FINISH', '#111111', t.widthAt(L) + 1, 7, false);
-    // arena: grandstands with a crowd, chalets around the village square
-    const crowdG = new THREE.CapsuleGeometry(0.28, 0.9, 3, 6); crowdG.translate(0, 0.75, 0);
-    const crowdMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
-    const nC = 420; const crowd = new THREE.InstancedMesh(crowdG, crowdMat, nC);
-    const m = new THREE.Matrix4(), col = new THREE.Color(); let c = 0;
-    const palette = [0xe63946, 0x1d3557, 0xf1c40f, 0x2ecc71, 0xffffff, 0xff7f11, 0x8e44ad, 0x00b4d8];
-    this.crowd = crowd; this.crowdBase = [];
-    for (const side of [-1, 1]) {
-      for (let row = 0; row < 5; row++) for (let i = 0; i < 42 && c < nC; i++) {
-        const s = L - 30 + i * 1.6; const d = side * (t.widthAt(s) + 3 + row * 1.4);
-        const p = t.pointSD(s, d); const gy = t.heightAt(p.x, p.z) + row * 0.7;
-        m.makeTranslation(p.x, gy, p.z); crowd.setMatrixAt(c, m); crowd.setColorAt(c, col.setHex(palette[Math.floor(this.rand() * palette.length)]));
-        this.crowdBase.push([p.x, gy, p.z, this.rand() * 6]); c++;
-      }
-      // tiered stand under the crowd, following the slope, with a back rail and bunting
-      const deck = new THREE.MeshStandardMaterial({ color: 0x3b4a63, roughness: 0.7 }), seat = new THREE.MeshStandardMaterial({ color: side > 0 ? 0xc0392b : 0x1f5fd1, roughness: 0.5 });
-      for (let s = L - 30; s < L + 36; s += 4.4) {
-        for (let row = 0; row < 5; row++) {
-          const sp = t.pointSD(s + 1.4, side * (t.widthAt(s) + 3 + row * 1.4)), gy = t.heightAt(sp.x, sp.z), h = row * 0.7 + 1.2;
-          const step = new THREE.Mesh(new THREE.BoxGeometry(1.4, h, 4.5), deck); step.position.set(sp.x, gy + row * 0.7 - h / 2 + 0.02, sp.z); step.rotation.y = sp.th; step.castShadow = step.receiveShadow = true; this.group.add(step);
-          const bench = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 4.3), seat); bench.position.set(sp.x + Math.cos(sp.th) * side * 0.4, gy + row * 0.7 + 0.18, sp.z - Math.sin(sp.th) * side * 0.4); bench.rotation.y = sp.th; this.group.add(bench);
-        }
-        const bp = t.pointSD(s + 1.4, side * (t.widthAt(s) + 10)), by = t.heightAt(bp.x, bp.z);
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.4, 4.5), deck); rail.position.set(bp.x, by + 3.5, bp.z); rail.rotation.y = bp.th; rail.castShadow = true; this.group.add(rail);
-      }
-    }
-    crowd.count = c; crowd.castShadow = true; crowd.computeBoundingSphere(); this.group.add(crowd);
+    this.crowd = new Crowd(this.group, t.def.seed);
+    buildFinishArena(this, this.crowd);
+    this.crowd.build();
+    // village square beyond the line
     for (let i = 0; i < 8; i++) {
-      const s = L + 70 + this.rand() * 140, side = i % 2 ? -1 : 1;
-      this.chalet(t.pointSD(s, side * (t.widthAt(s) * (0.4 + this.rand() * 0.5))), 1 + this.rand() * 0.4);
+      const s = L + 118 + this.rand() * 110, side = i % 2 ? -1 : 1;
+      this.chalet(t.pointSD(s, side * (t.widthAt(s) * (0.45 + this.rand() * 0.45))), 1 + this.rand() * 0.4);
     }
   }
+
+  colliderAt(x, z, r) { const key = this.hashKey(x, z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([x, z, r]); }
 
   setNight(n) { for (const l of this.nightLights) l.mat.emissiveIntensity = l.day + (l.night - l.day) * n; this.balloons.setNight(n); this.screens.setNight(n); }
 
@@ -561,16 +541,12 @@ export class Props {
     }
   }
 
-  update(dt, time, cheer = 0) {
+  update(dt, time, cheer = 0, camera = null) {
     this.windU.uTime.value = time;
     for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
     for (const a of this.animated) if (a.type === 'flag') a.obj.rotation.y = a.base + Math.sin(time * 3 + a.ph) * 0.35;
     this.cableCar.update(dt || 0, time);
     this.balloons.update(dt || 0, time);
-    if (this.crowd && cheer > 0) {
-      const m = new THREE.Matrix4();
-      this.crowdBase.forEach((b, i) => { m.makeTranslation(b[0], b[1] + Math.max(0, Math.sin(time * 9 + b[3])) * 0.35 * cheer, b[2]); this.crowd.setMatrixAt(i, m); });
-      this.crowd.instanceMatrix.needsUpdate = true;
-    }
+    this.crowd.update(time, cheer, camera);
   }
 }
