@@ -85,8 +85,8 @@ export function posePlan(s) {
   }
 
   // ---- on the snow ----
-  p.hip = [-0.045 + (e > 0 ? e * 0.15 : e * 0.15), 0.975 - c * 0.45, sway * 0.4];
-  p.lean = 0.07 + c * 0.38 + (e < 0 ? -e * 0.32 : -e * 0.16);
+  p.hip = [-0.045 + (e > 0 ? e * 0.07 : e * 0.15), 0.975 - c * 0.45 + Math.max(e, 0) * 0.06, sway * 0.4];
+  p.lean = 0.07 + c * 0.38 + (e < 0 ? -e * 0.32 : -e * 0.2);
   p.bend = 0.05 + c * 0.36 + (e < 0 ? -e * 0.2 : -e * 0.05) + breathe;
   p.twist = -0.24 - Math.abs(e) * 0.1;
   p.side = e * 0.06;

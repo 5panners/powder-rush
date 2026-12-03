@@ -10,7 +10,7 @@ void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   gl_PointSize = min(aSize * uScale / max(0.5, -mv.z), uScale * 0.06);
-  vAlpha = aAlpha * smoothstep(1.2, 4.5, -mv.z); vColor = aColor; // never blot out the lens
+  vAlpha = aAlpha * smoothstep(0.8, 2.9, -mv.z); vColor = aColor; // never blot out the lens
   vHard = 1.0 - smoothstep(0.1, 0.22, aSize); // small grains are crisp, big puffs are soft mist
 }`;
 const FS = `
@@ -21,7 +21,8 @@ void main(){
   if (r > 0.5) discard;
   float soft = mix(smoothstep(0.5, 0.0, r), smoothstep(0.5, 0.32, r), vHard);
   float shade = mix(0.8 + 0.35 * (0.5 - c.y), 0.9 + 0.5 * (0.3 - c.y - c.x * 0.3), vHard);
-  gl_FragColor = vec4(vColor * uLight * shade, vAlpha * soft);
+  vec3 tint = mix(vec3(0.74, 0.83, 0.98), vec3(1.0), smoothstep(-0.3, 0.25, -c.y));
+  gl_FragColor = vec4(vColor * tint * uLight * shade, vAlpha * soft);
 }`;
 
 class Pool {
@@ -74,7 +75,7 @@ class Pool {
 
 export class Particles {
   constructor(scene, quality = 1) {
-    this.snow = new Pool(scene, Math.round(9000 * quality), false);
+    this.snow = new Pool(scene, Math.round(16000 * quality), false);
     this.glow = new Pool(scene, Math.round(3000 * quality), true);
     this.q = quality;
     this.buildSnowfall(scene);
@@ -125,6 +126,18 @@ export class Particles {
           this.snow.spawn(x, st.y + 0.1, z, vx, 1.8 + rnd() * 3.2 + (powder ? 2.5 : 0), vz, 0.45 + rnd() * 0.5 + (powder ? 0.5 : 0), 0.035 + rnd() * 0.05, 0.02, 0.95, 1, 1, 1, 1.4, 9);
         else // a thin veil of mist behind them
           this.snow.spawn(x, st.y + 0.15, z, vx * 0.6, 0.8 + rnd() * 1.5, vz * 0.6, 0.5 + rnd() * 0.5 + (powder ? 0.8 : 0), 0.22 + rnd() * 0.15, powder ? 1.4 : 0.8, powder ? 0.3 : 0.2, 1, 1, 1, 2.5, 1);
+      }
+      // hard carves throw a tall fan of snow off the edge; at speed the tail always trails a little
+      const carve = Math.max(0, Math.abs(st.edge) - 0.35) * Math.min(1, sp / 18);
+      const roost = (carve * 420 + Math.max(0, sp - 12) * 2.2) * dt * this.q;
+      for (let i = Math.floor(roost + rnd()); i > 0; i--) {
+        const tail = -0.45 - rnd() * 0.45, out = (1.5 + rnd() * 3.5) * (0.4 + carve * 2), up = 0.6 + rnd() * (1.2 + carve * 7);
+        const x = st.x + fx * tail + rx * side * 0.2, z = st.z + fz * tail + rz * side * 0.2;
+        const vx = rx * side * out + st.vx * (0.35 + rnd() * 0.25), vz = rz * side * out + st.vz * (0.35 + rnd() * 0.25);
+        const kind = rnd();
+        if (kind < 0.6) this.snow.spawn(x, st.y + 0.08, z, vx, up, vz, 0.5 + rnd() * 0.45, 0.025 + rnd() * 0.04, 0.01, 0.95, 1, 1, 1, 1.1, 9);
+        else if (kind < 0.82) this.snow.spawn(x, st.y + 0.1, z, vx * 0.8, up * 0.8, vz * 0.8, 0.35 + rnd() * 0.35, 0.09 + rnd() * 0.06, 0.03, 0.85, 1, 1, 1, 1.6, 8);
+        else this.snow.spawn(x, st.y + 0.2, z, vx * 0.55, up * 0.5, vz * 0.55, 0.55 + rnd() * 0.6, 0.3, 1.1 + carve * 1.6, 0.22 + carve * 0.3, 0.97, 0.98, 1, 2.2, 1);
       }
       if (powder && sp > 6 && rnd() < dt * 18 * this.q) this.snow.spawn(st.x - fx * 0.8, st.y + 0.4, st.z - fz * 0.8, st.vx * 0.1, 1 + rnd(), st.vz * 0.1, 2.2, 0.8, 3.5, 0.45, 1, 1, 1, 0.8, -0.1);
     }

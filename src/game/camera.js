@@ -19,7 +19,7 @@ export class ChaseCam {
     this.heading = dampAngle(this.heading, travel, st.mode === 'air' ? 2.2 : 5, dt);
     this.air = damp(this.air, st.mode === 'air' ? 1 : 0, 3, dt);
     const mode = CAM_MODES[this.mode];
-    let dist = mode === 'close' ? 3.2 : mode === 'high' ? 7.5 : 4.6, height = mode === 'close' ? 1.25 : mode === 'high' ? 3.8 : 1.7;
+    let dist = mode === 'close' ? 2.8 : mode === 'high' ? 7.5 : 3.85, height = mode === 'close' ? 1.2 : mode === 'high' ? 3.8 : 1.55;
     dist += this.air * 1.6 + (st.tuck ? -0.3 : 0); height += this.air * 0.9 - (st.tuck ? 0.25 : 0);
     const dir = lookBack ? -1 : 1;
     const hx = Math.sin(this.heading), hz = Math.cos(this.heading);

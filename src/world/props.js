@@ -3,61 +3,92 @@
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32, smoothstep, clamp } from '../util/math.js';
+import { buildDressing } from './dressing.js';
 
-// Spruce: drooping, jagged tiers of dark needles with snow lying in clumps on the upper faces.
-function treeGeometry(rand, hue) {
-  const parts = [];
-  const tiers = 8;
-  for (let i = 0; i < tiers; i++) {
-    const t = i / tiers;
-    const r = 2.5 * Math.pow(1 - t, 0.9) * (0.9 + rand() * 0.2) + 0.25, h = 2.1 - t * 0.7;
-    const base = 1.5 + i * 1.2;
-    const g = new THREE.ConeGeometry(r, h, 11, 2, true);
-    g.translate(0, base + h / 2, 0);
-    const p = g.attributes.position;
-    for (let k = 0; k < p.count; k++) {
-      const y = p.getY(k);
-      if (y < base + 0.05) { const j = 0.8 + rand() * 0.4; p.setX(k, p.getX(k) * j); p.setY(k, y - 0.25 - rand() * 0.45); p.setZ(k, p.getZ(k) * j); }
-      else if (y < base + h * 0.6) { p.setX(k, p.getX(k) * 1.08); p.setY(k, y + 0.1); p.setZ(k, p.getZ(k) * 1.08); }
+// Spruce foliage, painted once: a snow-laden bough (left three quarters) and a solid dark needle patch
+// (right quarter) for the trunk and the shaded core.
+let boughTex = null;
+function boughTexture() {
+  if (boughTex) return boughTex;
+  const rand = mulberry32(4242);
+  const S = 512, c = document.createElement('canvas'); c.width = S; c.height = S; const x = c.getContext('2d');
+  const needle = () => { const k = 0.7 + rand() * 0.6; return `rgb(${(24 * k) | 0},${(52 * k) | 0},${(38 * k) | 0})`; };
+  const spray = (px, py, ang, len, w) => { // a twig with needles on both sides
+    const ex = px + Math.cos(ang) * len, ey = py + Math.sin(ang) * len;
+    x.strokeStyle = '#1d140e'; x.lineWidth = 3; x.beginPath(); x.moveTo(px, py); x.lineTo(ex, ey); x.stroke();
+    for (let i = 0; i < len / 2.2; i++) {
+      const f = rand(), qx = px + (ex - px) * f, qy = py + (ey - py) * f, side = rand() < 0.5 ? -1 : 1;
+      const a = ang + side * (0.5 + rand() * 0.7), l = w * (1 - f * 0.5) * (0.6 + rand() * 0.6);
+      x.strokeStyle = needle(); x.lineWidth = 3 + rand() * 2; x.beginPath(); x.moveTo(qx, qy); x.lineTo(qx + Math.cos(a) * l, qy + Math.sin(a) * l); x.stroke();
     }
-    parts.push(g);
+  };
+  const mid = 192, up = -Math.PI / 2;
+  for (let i = 0; i < 17; i++) {
+    const f = i / 17, y = 495 - f * 440, len = 175 * (1 - f * 0.72);
+    for (const side of [-1, 1]) spray(mid, y + rand() * 16, up + side * (1.02 - f * 0.25 + rand() * 0.2), len * (0.85 + rand() * 0.2), 26);
   }
-  const trunk = new THREE.CylinderGeometry(0.16, 0.3, 2.4, 7); trunk.translate(0, 1.2, 0);
-  parts.push(trunk);
-  let total = 0; parts.forEach((g) => (total += (g.index ? g.index.count : g.attributes.position.count)));
-  const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
-  let off = 0;
-  parts.forEach((g, gi) => {
-    const ng = g.index ? g.toNonIndexed() : g; ng.computeVertexNormals();
-    const p = ng.attributes.position;
-    const tierShade = 0.8 + rand() * 0.4;
-    for (let f = 0; f < p.count; f += 3) {
-      // face normal decides where snow can sit; clumps leave plenty of needles showing
-      const ax = p.getX(f), ay = p.getY(f), az = p.getZ(f);
-      const ux = p.getX(f + 1) - ax, uy = p.getY(f + 1) - ay, uz = p.getZ(f + 1) - az;
-      const vx = p.getX(f + 2) - ax, vy = p.getY(f + 2) - ay, vz = p.getZ(f + 2) - az;
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const up = ny / (Math.hypot(nx, ny, nz) || 1);
-      const snow = gi === parts.length - 1 ? 0 : (rand() < 0.5 ? smoothstep(0.5, 0.78, up) * (0.75 + rand() * 0.25) : 0);
-      for (let v = 0; v < 3; v++) {
-        const k = f + v;
-        pos[(off + k) * 3] = p.getX(k); pos[(off + k) * 3 + 1] = p.getY(k); pos[(off + k) * 3 + 2] = p.getZ(k);
-        let c;
-        if (gi === parts.length - 1) c = [0.2, 0.13, 0.09];
-        else {
-          const sh = tierShade * (0.85 + rand() * 0.3);
-          const g0 = [hue[0] * sh, hue[1] * sh, hue[2] * sh];
-          c = [g0[0] + (0.9 - g0[0]) * snow, g0[1] + (0.93 - g0[1]) * snow, g0[2] + (0.98 - g0[2]) * snow];
-        }
-        col[(off + k) * 3] = c[0]; col[(off + k) * 3 + 1] = c[1]; col[(off + k) * 3 + 2] = c[2];
+  spray(mid, 505, up, 480, 30);
+  // snow resting in clumps along the stem and the inner twigs
+  const clump = (px, py, r) => {
+    const g = x.createRadialGradient(px - r * 0.2, py - r * 0.3, r * 0.1, px, py, r);
+    g.addColorStop(0, 'rgba(250,252,255,1)'); g.addColorStop(0.65, 'rgba(226,235,250,0.97)'); g.addColorStop(1, 'rgba(190,206,235,0)');
+    x.fillStyle = g; x.beginPath(); x.ellipse(px, py, r, r * (0.6 + rand() * 0.3), rand() * 3, 0, 7); x.fill();
+  };
+  for (let i = 0; i < 130; i++) {
+    const f = rand(), y = 480 - f * 420, spread = 120 * (1 - f * 0.75), off = (rand() - 0.5) * 2 * spread * Math.pow(rand(), 0.4);
+    clump(mid + off, y - Math.abs(off) * 0.55 + rand() * 20, 9 + rand() * 20 * (1 - f * 0.5));
+  }
+  // solid patch
+  x.fillStyle = 'rgb(20,40,30)'; x.fillRect(396, 0, 116, S);
+  for (let i = 0; i < 900; i++) { x.strokeStyle = needle(); x.lineWidth = 3; const px = 396 + rand() * 116, py = rand() * S; x.beginPath(); x.moveTo(px, py); x.lineTo(px + (rand() - 0.5) * 8, py + 6 + rand() * 12); x.stroke(); }
+  boughTex = new THREE.CanvasTexture(c); boughTex.colorSpace = THREE.SRGBColorSpace; boughTex.anisotropy = 4;
+  return boughTex;
+}
+
+// Spruce: whorls of drooping boughs (textured cards with a raised spine) around a dark core.
+function treeGeometry(rand, tint) {
+  const pos = [], nor = [], uv = [], col = [];
+  const vert = (p, n, u, v, shade) => { pos.push(p[0], p[1], p[2]); nor.push(n[0], n[1], n[2]); uv.push(u, v); col.push(shade * tint[0], shade * tint[1], shade * tint[2]); };
+  const quad = (a, b, c, d) => { for (const k of [a, b, c, a, c, d]) vert(...k); };
+  const levels = 17;
+  for (let i = 0; i < levels; i++) {
+    const t = i / (levels - 1), y = 1.1 + t * 9.6 + (rand() - 0.5) * 0.25;
+    const L = 3.0 * Math.pow(1 - t, 0.82) + 0.55, count = t > 0.75 ? 5 : 7, spin = rand() * 6.28;
+    for (let k = 0; k < count; k++) {
+      const a = spin + (k / count) * 6.283 + (rand() - 0.5) * 0.45, cx = Math.cos(a), cz = Math.sin(a);
+      const len = L * (0.82 + rand() * 0.34), wid = len * (0.78 - t * 0.12), pitch = -0.42 + t * 0.62 + (rand() - 0.5) * 0.2;
+      const sh = (0.85 + rand() * 0.3) * (0.82 + 0.18 * t);
+      // spine points: base, belly sagging, tip lifting
+      const at = (f) => [cx * len * f * Math.cos(pitch), y + len * (Math.sin(pitch) * f - 0.14 * Math.sin(f * Math.PI) + 0.1 * f * f), cz * len * f * Math.cos(pitch)];
+      const n = [cx * 0.55, 0.83, cz * 0.55];
+      const edge = (f, side) => { const p = at(f), w = wid * 0.5 * (f === 0 ? 0.6 : 1); return [p[0] - cz * side * w, p[1] - w * 0.28, p[2] + cx * side * w]; };
+      for (let seg = 0; seg < 2; seg++) {
+        const f0 = seg / 2, f1 = (seg + 1) / 2, v0 = f0, v1 = f1, s0 = sh * (0.62 + 0.38 * f0), s1 = sh * (0.62 + 0.38 * f1);
+        const lift = (f) => { const p = at(f); return [p[0], p[1] + 0.05, p[2]]; };
+        // wound so the front face looks up
+        quad([lift(f0), n, 0.375, v0, s0], [lift(f1), n, 0.375, v1, s1], [edge(f1, -1), n, 0.0, v1, s1], [edge(f0, -1), n, 0.0, v0, s0]);
+        quad([edge(f0, 1), n, 0.75, v0, s0], [edge(f1, 1), n, 0.75, v1, s1], [lift(f1), n, 0.375, v1, s1], [lift(f0), n, 0.375, v0, s0]);
       }
     }
-    off += p.count;
-  });
+  }
+  // leader at the top
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI, cx = Math.cos(a) * 0.45, cz = Math.sin(a) * 0.45, n = [-Math.sin(a), 0.5, Math.cos(a)];
+    quad([[-cx, 10.2, -cz], n, 0.0, 0.0, 0.95], [[cx, 10.2, cz], n, 0.75, 0.0, 0.95], [[cx * 0.7, 12.1, cz * 0.7], n, 0.75, 1, 1.05], [[-cx * 0.7, 12.1, -cz * 0.7], n, 0.0, 1, 1.05]);
+  }
+  // dark core and trunk (solid patch of the texture)
+  const cone = (r0, r1, y0, y1, sides, shade) => {
+    for (let k = 0; k < sides; k++) {
+      const a0 = (k / sides) * 6.283, a1 = ((k + 1) / sides) * 6.283;
+      const p = (a, r, y) => [Math.cos(a) * r, y, Math.sin(a) * r], n = (a) => [Math.cos(a), 0.35, Math.sin(a)];
+      quad([p(a0, r0, y0), n(a0), 0.82, 0, shade], [p(a0, r1, y1), n(a0), 0.82, 1, shade], [p(a1, r1, y1), n(a1), 0.96, 1, shade], [p(a1, r0, y0), n(a1), 0.96, 0, shade]);
+    }
+  };
+  cone(1.05, 0.05, 1.8, 10.6, 9, 0.7);
+  cone(0.3, 0.18, 0, 2.2, 7, 0.75);
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, off * 3), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(col.subarray(0, off * 3), 3));
-  g.computeVertexNormals();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   return g;
 }
 
@@ -76,7 +107,7 @@ function treeLowGeometry(hue) {
     for (let k = 0; k < p.count; k++) {
       pos.set([p.getX(k), p.getY(k), p.getZ(k)], (off + k) * 3);
       // a little snow on the outer rim of each tier, like the full tree seen from afar
-      const rim = gi < 4 && (k % 3) !== 0 && ((k / 3) | 0) % 2 === 0 ? 0.35 : 0;
+      const rim = gi < 4 && (k % 3) !== 0 && ((k / 3) | 0) % 2 === 0 ? 0.45 : 0.06;
       const c = gi === 4 ? [0.2, 0.13, 0.09] : [hue[0] + (0.9 - hue[0]) * rim, hue[1] + (0.93 - hue[1]) * rim, hue[2] + (0.98 - hue[2]) * rim];
       col.set(c, (off + k) * 3);
     }
@@ -92,6 +123,7 @@ function treeLowGeometry(hue) {
 // low one across a band, and the low one fades in at the draw distance. No sorting, depth stays right.
 function treeFadeMaterial(u, low) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, envMapIntensity: 0.5 });
+  if (!low) { m.map = boughTexture(); m.alphaTest = 0.4; m.side = THREE.DoubleSide; }
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
     sh.vertexShader = sh.vertexShader
@@ -135,6 +167,8 @@ export class Props {
     this.buildCheckpoints();
     this.buildFinish();
     this.buildGondola();
+    this.windU = { uTime: { value: 0 } };
+    buildDressing(track, this.group, this.windU);
   }
 
   hashKey(x, z) { return `${Math.floor(x / 8)},${Math.floor(z / 8)}`; }
@@ -149,8 +183,9 @@ export class Props {
 
   buildTrees() {
     const t = this.track, rand = this.rand;
-        const hues = [[0.05, 0.13, 0.08], [0.06, 0.15, 0.07], [0.045, 0.12, 0.09]];
-    const geos = hues.map((h, i) => treeGeometry(mulberry32(i + 1), h)), lowGeos = hues.map((h) => treeLowGeometry(h));
+        const hues = [[0.07, 0.13, 0.12], [0.085, 0.15, 0.12], [0.065, 0.12, 0.13]]; // distant trees, matched to the boughs plus their snow
+    const tints = [[1, 1, 1], [1.08, 1.06, 0.98], [0.88, 0.94, 1.0]];
+    const geos = tints.map((h, i) => treeGeometry(mulberry32(i + 1), h)), lowGeos = hues.map((h) => treeLowGeometry(h));
     this.treeU = { uTreeCam: { value: new THREE.Vector3() }, uSwitch: { value: 170 }, uBand: { value: 25 }, uFar: { value: 1100 } };
     const mat = treeFadeMaterial(this.treeU, false), matLow = treeFadeMaterial(this.treeU, true);
     const byChunk = new Map();
@@ -355,7 +390,8 @@ export class Props {
   gate(s, label, color, width, height, withLights) {
     const t = this.track; const p = t.pointSD(s, 0); const W = width;
     const g = new THREE.Group();
-    const pm = new THREE.MeshStandardMaterial({ color: 0x2a2d34, roughness: 0.5, metalness: 0.5 });
+    const pm = new THREE.MeshStandardMaterial({ color: 0x22252c, roughness: 0.6 });
+    const cloth = new THREE.MeshStandardMaterial({ color, roughness: 0.55 }), white = new THREE.MeshStandardMaterial({ color: 0xf2f4f8, roughness: 0.6 });
     // posts stand the same height on their own ground and the banner spans their tops, so on a side
     // slope it follows the hill instead of hanging above one short post; raised if the middle bulges
     const A = t.pointSD(s, -W), B = t.pointSD(s, W), cy = t.heightAt(p.x, p.z);
@@ -364,13 +400,21 @@ export class Props {
     const ta = new THREE.Vector3(A.x, ga + height + lift, A.z), tb = new THREE.Vector3(B.x, gb + height + lift, B.z);
     for (const [q, gy, tp] of [[A, ga, ta], [B, gb, tb]]) {
       const ph = tp.y + 0.8 - (gy - 1.5);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.5, ph, 0.5), pm); post.position.set(q.x, gy - 1.5 + ph / 2, q.z); post.rotation.y = p.th; post.castShadow = true; g.add(post);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.4, ph, 18), cloth); post.position.set(q.x, gy - 1.5 + ph / 2, q.z); post.castShadow = true; g.add(post);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.34, 18, 10), cloth); cap.position.set(q.x, gy - 1.5 + ph, q.z); g.add(cap);
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.7, 1.9, 18), pm); pad.position.set(q.x, gy + 0.8, q.z); pad.castShadow = true; g.add(pad);
+      for (const hh of [0.45, 1.25]) { const band = new THREE.Mesh(new THREE.CylinderGeometry(0.67, 0.67, 0.14, 18, 1, true), white); band.position.set(q.x, gy + hh, q.z); g.add(band); }
     }
     const span = ta.distanceTo(tb);
     const beam = new THREE.Mesh(new THREE.BoxGeometry(span + 0.5, 1.6, 0.4), new THREE.MeshStandardMaterial({ map: this.banner(label, W * 2, 1.6, color, '#ffffff'), roughness: 0.6 }));
     beam.position.addVectors(ta, tb).multiplyScalar(0.5);
     beam.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tb.clone().sub(ta).normalize());
     beam.castShadow = true; g.add(beam);
+    const along = (m, dy) => { m.position.copy(beam.position); m.position.y += dy; m.quaternion.copy(beam.quaternion); g.add(m); };
+    const chequer = canvasTex(256, 32, (x) => { for (let i = 0; i < 32; i++) for (let j = 0; j < 4; j++) { x.fillStyle = (i + j) % 2 ? '#111318' : '#f4f6fa'; x.fillRect(i * 8, j * 8, 8, 8); } });
+    chequer.wrapS = THREE.RepeatWrapping; chequer.repeat.x = span / 8;
+    along(new THREE.Mesh(new THREE.BoxGeometry(span, 0.36, 0.3), new THREE.MeshStandardMaterial({ map: chequer, roughness: 0.7 })), -0.98);
+    for (const dy of [0.82, -0.8]) { const roll = new THREE.CylinderGeometry(0.2, 0.2, span, 14); roll.rotateZ(Math.PI / 2); along(new THREE.Mesh(roll, cloth), dy); }
     const lh = beam.position.y - height;
     if (withLights) {
       this.startLights = [];
@@ -496,6 +540,7 @@ export class Props {
   }
 
   update(dt, time, cheer = 0) {
+    this.windU.uTime.value = time;
     for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
     for (const a of this.animated) if (a.type === 'flag') a.obj.rotation.y = a.base + Math.sin(time * 3 + a.ph) * 0.35;
     if (this.cabins) for (const c of this.cabins) {

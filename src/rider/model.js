@@ -215,7 +215,7 @@ export class RiderModel {
     this.root.quaternion.copy(this.qTilt).multiply(this.qYaw);
     const edge = st.mode === 'ground' ? st.edge : 0;
     // carve: board and body roll onto the edge (toe edge is +x). Flips turn about the body's middle, not the feet.
-    this.qEdge.setFromAxisAngle(Z, -edge * 0.55);
+    this.qEdge.setFromAxisAngle(Z, -edge * 0.5);
     this.qFlip.setFromAxisAngle(X, st.pitch || 0);
     this.tilt.quaternion.copy(this.qEdge).multiply(this.qFlip);
     if (st.mode === 'crash') this.tilt.quaternion.multiply(tmpQ.setFromAxisAngle(Z, st.roll || 0));

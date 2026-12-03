@@ -46,6 +46,15 @@ float fbm4(vec2 p, float oct){ float fw = length(fwidth(p)); float a = 0.5, s = 
   for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
 // rock is projected onto the plane it faces, so cliffs get detail instead of stretched streaks
 vec2 rockUV(){ vec2 t = normalize(vec2(-vWN.z, vWN.x) + 1e-4); vec2 wall = vec2(dot(vWPos.xz, t), vWPos.y); return mix(wall, vWPos.xz, smoothstep(0.75, 0.95, vWN.y)); }
+// carved lines left by earlier riders: several overlapping S-turns down the piste (x = across, y = down the run)
+float carveLines(vec2 q, float fw){ float g = 0.0;
+  for (int i = 0; i < 4; i++) { float f = float(i);
+    float x = q.x + sin(q.y * (0.17 + f * 0.031) + f * 2.4) * (2.2 + f * 0.9) + sin(q.y * 0.043 + f) * 3.0 - (f - 1.5) * 5.0;
+    float line = 1.0 - smoothstep(0.05, 0.11 + fw, abs(x));
+    g = max(g, line * smoothstep(0.35, 0.65, vnoise(vec2(q.y * 0.045, f * 7.0))));
+  }
+  return g; }
+float gCarve = 0.0;
 float rockMask(float n){ return smoothstep(0.035, -0.035, vWN.y - 0.74 + (n - 0.5) * 0.32) * (1.0 - vTrk.y); }
 vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   vec3 sx = dFdx(surf_pos), sy = dFdy(surf_pos), R1 = cross(sy, surf_norm), R2 = cross(surf_norm, sx);
@@ -59,13 +68,23 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   float off = 1.0 - vTrk.y;
   diffuseColor.rgb *= mix(1.0, 0.93 + 0.09 * m, off * 0.8 + 0.25);
   diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.95, 0.98, 1.03), smoothstep(0.35, 0.75, m) * off);
+  float pw = fwidth(vTrk.x);
+  if (vTrk.y > 0.02) {
+    gCarve = carveLines(vec2(vTrk.x, vTrk.w), pw) * vTrk.y * (1.0 - smoothstep(45.0, 110.0, length(vViewPosition)));
+    diffuseColor.rgb *= mix(vec3(1.0), vec3(0.87, 0.91, 0.975), gCarve);
+    // scraped and polished patches where the traffic goes
+    float scr = smoothstep(0.58, 0.8, vnoise(vWPos.xz * vec2(0.11, 0.045))) * vTrk.y;
+    diffuseColor.rgb *= mix(vec3(1.0), vec3(0.94, 0.965, 1.01), scr);
+  }
   // exposed rock: layered granite with darker cracks, snow clinging to ledges
   vec2 ruv = rockUV();
   float dist0 = length(vViewPosition);
   float rfw = length(fwidth(ruv)); // footprint taken outside the branch, so skipping flat piste is safe
   if (vTrk.y < 0.995 && vWN.y < 0.9) {
   float rn = fbmF(ruv * 0.045, 4.0, rfw * 0.045);
-  float rk = rockMask(rn);
+  // snow packed into the gullies that run down the walls
+  float gully = vnoise(vec2(ruv.x * 0.085 + rn * 2.2, ruv.y * 0.009)) * 0.7 + vnoise(vec2(ruv.x * 0.27 + rn * 3.0, ruv.y * 0.03)) * 0.3;
+  float rk = rockMask(rn) * (1.0 - 0.92 * smoothstep(0.6, 0.72, gully) * smoothstep(0.3, 0.55, vWN.y));
   gRk = rk;
   if (rk > 0.002) {
     gRockH = (fbmF(ruv * 0.12, 5.0, rfw * 0.12) * 1.4 + fbmF(ruv * 0.6, 3.0, rfw * 0.6) * 0.35) * rk;
@@ -88,18 +107,23 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   float sss = (1.0 - abs(facing)) * 0.5 + max(-facing, 0.0) * 0.5;
   reflectedLight.indirectDiffuse += diffuseColor.rgb * uSunColor * vec3(0.32, 0.55, 0.95) * 0.06 * sss;
   reflectedLight.indirectDiffuse *= vec3(0.94, 0.99, 1.08);
+  // broad cloud shadows drifting across the mountain
+  vec2 cp = vWPos.xz * 0.0045 + vec2(uTime * 0.016, uTime * 0.009);
+  float cloud = smoothstep(0.52, 0.76, vnoise(cp) * 0.65 + vnoise(cp * 2.7) * 0.35);
+  reflectedLight.directDiffuse *= 1.0 - cloud * 0.42;
+  reflectedLight.directSpecular *= 1.0 - cloud * 0.8;
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
   float dist = length(vViewPosition);
-  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0032 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
+  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.0052 * vTrk.y * (1.0 - vTrk.z) * (1.0 - smoothstep(18.0, 70.0, dist));
   float tracks = (vnoise(vec2(vTrk.x * 3.1, vTrk.w * 0.05)) - 0.5) * 0.02 * vTrk.y * (1.0 - smoothstep(30.0, 90.0, dist));
   float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
   float rk = gRk, rockH = gRockH;
   float grain = (vnoise(vWPos.xz * 5.0) - 0.5) * 0.012 * (1.0 - smoothstep(6.0, 25.0, dist));
-  float hb = cord + tracks + rip * (1.0 - rk) + rockH + grain;
+  float hb = cord - gCarve * 0.035 + tracks + rip * (1.0 - rk) + rockH + grain;
   normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -114,7 +138,7 @@ roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
   totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - gRk);
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v5';
+  mat.customProgramCacheKey = () => 'snow-v6';
 }
 
 export class Terrain {
