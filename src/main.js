@@ -29,7 +29,7 @@ const QUALITY = {
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', fps: 0, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
 
 // Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
 // and grading never touch (and re-resolve) a multisampled image.
@@ -273,8 +273,8 @@ class App {
     bind('qualSel', () => this.profile.quality, (v) => { this.profile.quality = v; this.dynScale = 1; this.applyQuality(); });
     bind('aaSel', () => String(this.profile.aa), (v) => { this.profile.aa = v; this.applyQuality(); });
     bind('resSel', () => String(this.profile.res), (v) => { this.profile.res = v; this.dynScale = 1; this.applyQuality(); });
-    bind('fpsSel', () => String(this.profile.fps), (v) => { this.profile.fps = +v; $('fps').classList.toggle('hidden', !+v); });
-    $('fps').classList.toggle('hidden', !this.profile.fps);
+    bind('fpsSel', () => String(this.profile.showFps), (v) => { this.profile.showFps = +v; $('fps').classList.toggle('hidden', !+v); });
+    $('fps').classList.toggle('hidden', !this.profile.showFps);
     bind('shadowSel', () => String(this.profile.shadowDist), (v) => { this.profile.shadowDist = +v; this.sky.setShadowDistance(+v); });
     bind('treeSel', () => String(this.profile.treeDist), (v) => { this.profile.treeDist = +v; });
     bind('auroraSel', () => String(this.profile.aurora), (v) => { this.profile.aurora = +v; this.sky.setAurora(+v); });
@@ -601,7 +601,7 @@ class App {
     this.adaptT = (this.adaptT || 0) + dt;
     if (this.adaptT < 2) return;
     this.adaptT = 0;
-    if (this.profile.fps) $('fps').textContent = `${Math.round(1000 / this.frameAvg)} fps · ${Math.round(this.dynScale * 100)}%`;
+    if (this.profile.showFps) $('fps').textContent = `${Math.round(1000 / this.frameAvg)} fps · ${Math.round(this.dynScale * 100)}%`;
     if (this.profile.res !== 'auto') return;
     let s = this.dynScale;
     this.upWait = Math.max(0, (this.upWait || 0) - 2);
