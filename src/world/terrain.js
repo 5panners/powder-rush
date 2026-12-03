@@ -1,0 +1,238 @@
+// Terrain meshes built from the track's heightfield: chunked, 3 LODs with skirts, and a snow material
+// with corduroy on the piste, wind ripples off-piste, ice gloss, and view-dependent sun glints.
+import * as THREE from 'three';
+import { smoothstep, clamp } from '../util/math.js';
+
+const CH = 64; // cells per chunk side
+
+// corduroy ridges as a mipmapped height texture, so distant piste filters smoothly instead of shimmering
+let cordTex = null;
+function corduroyTexture() {
+  if (cordTex) return cordTex;
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64; const x = c.getContext('2d'); const img = x.createImageData(64, 64);
+  for (let j = 0; j < 64; j++) for (let i = 0; i < 64; i++) {
+    const v = 0.5 + 0.5 * Math.sin((i / 64) * Math.PI * 2 * 4) * (0.85 + 0.15 * Math.sin(j / 64 * Math.PI * 2 + i * 0.3));
+    const k = (j * 64 + i) * 4; img.data[k] = img.data[k + 1] = img.data[k + 2] = v * 255; img.data[k + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  cordTex = new THREE.CanvasTexture(c); cordTex.wrapS = cordTex.wrapT = THREE.RepeatWrapping; cordTex.anisotropy = 8; cordTex.colorSpace = THREE.NoColorSpace;
+  return cordTex;
+}
+
+export function snowMaterialPatch(mat, shared) {
+  shared.uCord = shared.uCord || { value: corduroyTexture() };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uCord = shared.uCord;
+    sh.uniforms.uSunView = shared.uSunView;
+    sh.uniforms.uSunColor = shared.uSunColor;
+    sh.uniforms.uTime = shared.uTime;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 trk;\nvarying vec4 vTrk;\nvarying vec3 vWPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvTrk = trk;\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec4 vTrk; varying vec3 vWPos;
+uniform vec3 uSunView; uniform vec3 uSunColor; uniform float uTime; uniform sampler2D uCord;
+float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+vec3 h33(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p, p.yxz+33.33); return fract((p.xxy+p.yxx)*p.zyx); }
+float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
+  vec3 sx = dFdx(surf_pos), sy = dFdy(surf_pos), R1 = cross(sy, surf_norm), R2 = cross(surf_norm, sx);
+  float det = dot(sx, R1) * fd; vec3 g = sign(det) * (dHdxy.x * R1 + dHdxy.y * R2);
+  return normalize(abs(det) * surf_norm - g); }
+`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.18, vTrk.z);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{
+  float dist = length(vViewPosition);
+  float cord = (texture2D(uCord, vec2(vTrk.x * 2.0, vTrk.w * 0.08)).r - 0.5) * 0.007 * vTrk.y * (1.0 - vTrk.z);
+  float rip = (vnoise(vWPos.xz * vec2(0.9, 2.3)) * 0.06 + vnoise(vWPos.xz * 0.21) * 0.25) * (1.0 - vTrk.y) * (1.0 - smoothstep(60.0, 160.0, dist));
+  float hb = cord + rip;
+  normal = bumpN(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)), faceDirection);
+}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+{
+  vec3 cellp = floor(vWPos * 22.0);
+  vec3 r = h33(cellp);
+  float dist = length(vViewPosition);
+  vec3 fN = normalize(normal + (r - 0.5) * 0.9);
+  vec3 H = normalize(uSunView + normalize(-vViewPosition));
+  float gl = pow(max(dot(fN, H), 0.0), 900.0) * step(0.55, r.x);
+  float fade = 1.0 - smoothstep(25.0, 140.0, dist);
+  totalEmissiveRadiance += uSunColor * gl * 9.0 * fade * (1.0 - vTrk.z * 0.5);
+}`);
+  };
+  mat.customProgramCacheKey = () => 'snow-v2';
+}
+
+export class Terrain {
+  constructor(track, shared) {
+    this.track = track;
+    this.group = new THREE.Group();
+    this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0, envMapIntensity: 0.6 });
+    snowMaterialPatch(this.mat, shared);
+    this.chunks = [];
+    this.buildVertexData();
+    const cx = Math.ceil((track.nx - 1) / CH), cz = Math.ceil((track.nz - 1) / CH);
+    for (let j = 0; j < cz; j++) for (let i = 0; i < cx; i++) this.buildChunk(i * CH, j * CH);
+    this.featMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0, envMapIntensity: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    snowMaterialPatch(this.featMat, shared);
+    for (const f of track.features) {
+      if (f.type === 'kicker') this.featureMesh(f.s0 - f.len - 1.5, f.s0 + f.h * 1.2 + 1.5, f.d - f.w - 3, f.d + f.w + 3, 0.4);
+      if (f.type === 'drop') { const W = track.widthAt(f.s0); this.featureMesh(f.s0 - 47, f.s0 + 3.5, -W - 17, W + 17, 0.6); }
+    }
+  }
+
+  // fine mesh for kickers and drops, sampled from the exact feature height
+  featureMesh(s0, s1, d0, d1, step) {
+    const t = this.track;
+    const ns = Math.ceil((s1 - s0) / step) + 1, nd = Math.ceil((d1 - d0) / step) + 1;
+    const pos = new Float32Array(ns * nd * 3), col = new Float32Array(ns * nd * 3), trk = new Float32Array(ns * nd * 4), idx = [];
+    for (let a = 0; a < ns; a++) for (let b = 0; b < nd; b++) {
+      const s = s0 + ((s1 - s0) * a) / (ns - 1), d = d0 + ((d1 - d0) * b) / (nd - 1);
+      const p = t.pointSD(s, d), k = a * nd + b;
+      pos[k * 3] = p.x; pos[k * 3 + 1] = t.heightAt(p.x, p.z) + 0.02; pos[k * 3 + 2] = p.z;
+      const W = t.widthAt(s), mask = 1 - smoothstep(W - 1, W + 3, Math.abs(d));
+      col[k * 3] = 0.95; col[k * 3 + 1] = 0.965; col[k * 3 + 2] = 1.0;
+      trk[k * 4] = d; trk[k * 4 + 1] = mask * 0.5; trk[k * 4 + 3] = s;
+    }
+    for (let a = 0; a < ns - 1; a++) for (let b = 0; b < nd - 1; b++) { const p = a * nd + b, q = p + 1, r = p + nd, u = r + 1; idx.push(p, r, q, q, r, u); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.setAttribute('trk', new THREE.BufferAttribute(trk, 4));
+    g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, this.featMat); m.receiveShadow = true; m.castShadow = true;
+    this.group.add(m);
+  }
+
+  // per grid point: normal, colour, trk attribute
+  buildVertexData() {
+    const t = this.track, n = t.nx * t.nz;
+    this.N = new Float32Array(n * 3); this.C = new Float32Array(n * 3); this.T = new Float32Array(n * 4);
+    const snow = [0.93, 0.95, 1.0], piste = [0.97, 0.98, 1.0], rock = [0.27, 0.25, 0.25], rockLight = [0.42, 0.4, 0.4], iceC = [0.78, 0.88, 0.98];
+    for (let j = 0; j < t.nz; j++) for (let i = 0; i < t.nx; i++) {
+      const k = j * t.nx + i;
+      const il = Math.max(0, i - 1), ir = Math.min(t.nx - 1, i + 1), jd = Math.max(0, j - 1), ju = Math.min(t.nz - 1, j + 1);
+      const hx = t.H[j * t.nx + il] - t.H[j * t.nx + ir], hz = t.H[jd * t.nx + i] - t.H[ju * t.nx + i];
+      const dx = (ir - il) * t.cell, dz = (ju - jd) * t.cell;
+      let nx = hx / dx, ny = 1, nz = hz / dz; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      this.N[k * 3] = nx; this.N[k * 3 + 1] = ny; this.N[k * 3 + 2] = nz;
+      const s = t.S[k], d = t.D[k], W = t.widthAt(s);
+      const mask = 1 - smoothstep(W - 1, W + 3, Math.abs(d));
+      let ice = 0;
+      for (const ic of t.ice) if (s > ic.s0 && s < ic.s1) ice = mask * smoothstep(ic.s0, ic.s0 + 6, s) * (1 - smoothstep(ic.s1 - 6, ic.s1, s)) * (1 - smoothstep(W - 8, W - 2, Math.abs(d)));
+      // rock where steep, with noise so cliffs read as strata
+      const steep = smoothstep(0.80, 0.62, ny + t.noise(i * 0.09, j * 0.09) * 0.05);
+      const strata = 0.5 + 0.5 * Math.sin(t.H[k] * 0.45 + t.noiseB(i * 0.03, j * 0.03) * 3);
+      const rc = [rock[0] + (rockLight[0] - rock[0]) * strata, rock[1] + (rockLight[1] - rock[1]) * strata, rock[2] + (rockLight[2] - rock[2]) * strata];
+      const base = mask > 0 ? [snow[0] + (piste[0] - snow[0]) * mask, snow[1] + (piste[1] - snow[1]) * mask, snow[2] + (piste[2] - snow[2]) * mask] : snow;
+      const sn = [base[0] + (iceC[0] - base[0]) * ice, base[1] + (iceC[1] - base[1]) * ice, base[2] + (iceC[2] - base[2]) * ice];
+      for (let c = 0; c < 3; c++) this.C[k * 3 + c] = sn[c] + (rc[c] - sn[c]) * steep;
+      this.T[k * 4] = d; this.T[k * 4 + 1] = mask; this.T[k * 4 + 2] = ice; this.T[k * 4 + 3] = s;
+    }
+  }
+
+  buildChunk(i0, j0) {
+    const t = this.track;
+    const i1 = Math.min(i0 + CH, t.nx - 1), j1 = Math.min(j0 + CH, t.nz - 1);
+    const lods = [1, 2, 4].map((step) => this.chunkGeometry(i0, j0, i1, j1, step));
+    const mesh = new THREE.Mesh(lods[0], this.mat);
+    mesh.receiveShadow = true; mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    lods.forEach((g) => g.computeBoundingSphere());
+    const c = lods[0].boundingSphere.center;
+    this.group.add(mesh);
+    this.chunks.push({ mesh, lods, cx: c.x, cz: c.z, lod: 0 });
+  }
+
+  chunkGeometry(i0, j0, i1, j1, step) {
+    const t = this.track;
+    const is = [], js = [];
+    for (let i = i0; i < i1; i += step) is.push(i); is.push(i1);
+    for (let j = j0; j < j1; j += step) js.push(j); js.push(j1);
+    const w = is.length, h = js.length;
+    const vcount = w * h + 2 * (w + h) * 1;
+    const pos = new Float32Array(vcount * 3), nor = new Float32Array(vcount * 3), col = new Float32Array(vcount * 3), trk = new Float32Array(vcount * 4);
+    let v = 0;
+    const put = (i, j, drop) => {
+      const k = j * t.nx + i;
+      pos[v * 3] = t.x0 + i * t.cell; pos[v * 3 + 1] = t.H[k] - drop; pos[v * 3 + 2] = t.z0 + j * t.cell;
+      for (let c = 0; c < 3; c++) { nor[v * 3 + c] = this.N[k * 3 + c]; col[v * 3 + c] = this.C[k * 3 + c]; }
+      for (let c = 0; c < 4; c++) trk[v * 4 + c] = this.T[k * 4 + c];
+      return v++;
+    };
+    const grid = [];
+    for (let b = 0; b < h; b++) for (let a = 0; a < w; a++) grid.push(put(is[a], js[b], 0));
+    const idx = [];
+    for (let b = 0; b < h - 1; b++) for (let a = 0; a < w - 1; a++) {
+      const p = grid[b * w + a], q = grid[b * w + a + 1], r = grid[(b + 1) * w + a], s = grid[(b + 1) * w + a + 1];
+      idx.push(p, r, q, q, r, s);
+    }
+    // skirts hide cracks between LODs
+    const skirt = (edge) => {
+      const top = edge.map((e) => e[0]), bot = edge.map((e) => put(e[1], e[2], 8));
+      for (let n = 0; n < top.length - 1; n++) idx.push(top[n], bot[n], top[n + 1], top[n + 1], bot[n], bot[n + 1], top[n], top[n + 1], bot[n], top[n + 1], bot[n + 1], bot[n]);
+    };
+    skirt(is.map((ii, a) => [grid[a], ii, js[0]]));
+    skirt(is.map((ii, a) => [grid[(h - 1) * w + a], ii, js[h - 1]]));
+    skirt(js.map((jj, b) => [grid[b * w], is[0], jj]));
+    skirt(js.map((jj, b) => [grid[b * w + w - 1], is[w - 1], jj]));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, v * 3), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor.subarray(0, v * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col.subarray(0, v * 3), 3));
+    g.setAttribute('trk', new THREE.BufferAttribute(trk.subarray(0, v * 4), 4));
+    g.setIndex(idx);
+    return g;
+  }
+
+  update(camPos, lodScale = 1) {
+    for (const c of this.chunks) {
+      const d = Math.hypot(c.cx - camPos.x, c.cz - camPos.z);
+      const lod = d < 260 * lodScale ? 0 : d < 750 * lodScale ? 1 : 2;
+      if (lod !== c.lod) { c.lod = lod; c.mesh.geometry = c.lods[lod]; }
+    }
+  }
+}
+
+// Distant mountain range around the valley: snow-capped ridged peaks that fog turns blue.
+export function buildPeaks(track, noise, rand) {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, fog: true });
+  const cx = track.x0 + (track.nx * track.cell) / 2, cz = track.z0 + (track.nz * track.cell) / 2;
+  const span = Math.max(track.nx, track.nz) * track.cell;
+  const baseY = track.yc(track.L) - 200;
+  const count = 34;
+  for (let n = 0; n < count; n++) {
+    const ang = (n / count) * Math.PI * 2 + rand() * 0.15;
+    const rad = span * 0.55 + 1600 + rand() * 3200;
+    const size = 4600 + rand() * 3800, height = 1100 + rand() * 1500 + (rad > span ? 500 : 0);
+    const seg = 72;
+    const g = new THREE.PlaneGeometry(size, size, seg, seg); g.rotateX(-Math.PI / 2);
+    const p = g.attributes.position, col = new Float32Array(p.count * 3);
+    const ox = rand() * 100, oz = rand() * 100;
+    for (let k = 0; k < p.count; k++) {
+      const x = p.getX(k) / size, z = p.getZ(k) / size;
+      const r = Math.hypot(x, z) * 2;
+      const fall = Math.max(0, 1 - r); const shape = fall * fall * (3 - 2 * fall);
+      let rid = 0, a = 1, f = 2.2, w = 1;
+      for (let o = 0; o < 6; o++) { let v = 1 - Math.abs(noise(x * f + ox, z * f + oz)); v *= v * w; w = Math.min(1, v * 1.7); rid += v * a; a *= 0.5; f *= 2.05; }
+      p.setY(k, shape * height * (0.55 + 0.6 * rid));
+    }
+    g.computeVertexNormals();
+    const nrm = g.attributes.normal;
+    for (let k = 0; k < p.count; k++) {
+      const y = p.getY(k) / height, ny = nrm.getY(k);
+      const snow = smoothstep(0.62, 0.78, ny + y * 0.25) * smoothstep(0.08, 0.25, y);
+      const r0 = 0.30, g0 = 0.29, b0 = 0.30;
+      col[k * 3] = r0 + (0.94 - r0) * snow; col[k * 3 + 1] = g0 + (0.96 - g0) * snow; col[k * 3 + 2] = b0 + (1.0 - b0) * snow;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const m = new THREE.Mesh(g, mat);
+    m.position.set(cx + Math.sin(ang) * rad, baseY + (rand() - 0.3) * 300 + clamp((cz - (cz + Math.cos(ang) * rad)) * 0.12, -500, 700), cz + Math.cos(ang) * rad);
+    m.rotation.y = rand() * 6.28;
+    group.add(m);
+  }
+  return group;
+}

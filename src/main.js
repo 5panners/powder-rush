@@ -1,0 +1,464 @@
+// Powder Rush: app shell. Renderer and post, world loading, menus, matchmaking flow, race lifecycle, main loop.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RIDERS, BOARDS, TRACKS, TOD_PRESETS, WEATHER, MAX_PLAYERS } from './config.js';
+import { Track } from './world/track.js';
+import { Terrain, buildPeaks } from './world/terrain.js';
+import { SkySystem } from './world/sky.js';
+import { Props } from './world/props.js';
+import { RiderModel } from './rider/model.js';
+import { Trails } from './fx/trails.js';
+import { Particles } from './fx/particles.js';
+import { Input } from './input.js';
+import { Audio } from './audio.js';
+import { Hud } from './ui/hud.js';
+import { ChaseCam, CAM_MODES } from './game/camera.js';
+import { Race } from './game/race.js';
+import { Net } from './net/net.js';
+import { mulberry32, fmtTime, ordinal, makeNoise2D } from './util/math.js';
+
+const $ = (id) => document.getElementById(id);
+const QUALITY = {
+  ultra: { pr: 2, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
+  high: { pr: 1.5, shadow: 2048, bloom: true, particles: 1, lod: 1 },
+  medium: { pr: 1, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
+  low: { pr: 0.8, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
+};
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+
+class App {
+  constructor() {
+    this.profile = this.loadProfile();
+    this.canvas = $('c');
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.25, 14000);
+    this.shared = { uSunView: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uTime: { value: 0 } };
+    this.sky = new SkySystem(this.scene, this.renderer, this.shared);
+    this.sky.setAurora(this.profile.aurora);
+    this.input = new Input(); this.input.rumbleOn = true; this.input.rumbleScale = this.profile.rumble;
+    this.input.onPad = (id) => this.toast(`Controller connected: ${id.split('(')[0].trim()}`);
+    this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol);
+    this.hud = new Hud(this); this.hud.units = this.profile.units; this.hud.minimal = this.profile.hud === 'minimal';
+    this.chase = new ChaseCam(this.camera); this.chase.mode = this.profile.cam || 0;
+    this.trails = new Trails(this.scene);
+    this.world = null; this.race = null; this.net = null; this.paused = false;
+    this.time = 0; this.frameAvg = 16; this.dynScale = 1;
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.55, 2.4);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+    this.applyQuality();
+    addEventListener('resize', () => this.resize());
+    this.resize();
+    this.setupMenus();
+    this.weather = WEATHER[0];
+  }
+
+  // ---------- helpers ----------
+  now() { return performance.now(); }
+  serverNow() { return this.net ? this.net.serverNow() : Date.now(); }
+  toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(this.toastT); this.toastT = setTimeout(() => t.classList.remove('show'), 2600); }
+  loadProfile() { try { return { ...DEFAULT_PROFILE, ...JSON.parse(localStorage.getItem('pr.profile') || '{}') }; } catch { return { ...DEFAULT_PROFILE }; } }
+  saveProfile() { localStorage.setItem('pr.profile', JSON.stringify(this.profile)); }
+
+  applyQuality() {
+    const q = (this.q = QUALITY[this.profile.quality] || QUALITY.high);
+    this.basePR = Math.min(devicePixelRatio, q.pr);
+    this.renderer.setPixelRatio(this.basePR * this.dynScale);
+    this.renderer.shadowMap.enabled = q.shadow > 0;
+    this.sky.sun.castShadow = q.shadow > 0;
+    if (q.shadow > 0 && this.sky.sun.shadow.mapSize.x !== q.shadow) { this.sky.sun.shadow.mapSize.set(q.shadow, q.shadow); this.sky.sun.shadow.map?.dispose(); this.sky.sun.shadow.map = null; }
+    this.bloom.enabled = q.bloom;
+    if (this.particles) { this.scene.remove(this.particles.snow.points, this.particles.glow.points, this.particles.fall); }
+    this.particles = new Particles(this.scene, q.particles);
+    this.resize();
+  }
+  resize() {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setSize(w, h, false); this.composer.setSize(w, h);
+    this.composer.setPixelRatio?.(this.renderer.getPixelRatio());
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.particles?.setLight(this.partLight || new THREE.Color(1, 1, 1), h * this.renderer.getPixelRatio() * 0.9);
+  }
+
+  // ---------- world ----------
+  async loadTrack(id) {
+    if (this.world && this.world.track.def.id === id) return this.world;
+    const def = TRACKS.find((t) => t.id === id) || TRACKS[0];
+    $('loading').classList.remove('hidden'); $('loadMsg').textContent = `Building ${def.name}…`;
+    await new Promise((r) => setTimeout(r, 30));
+    if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); }
+    const t0 = performance.now();
+    const track = new Track(def);
+    const terrain = new Terrain(track, this.shared);
+    const peaks = buildPeaks(track, makeNoise2D(def.seed + 5), mulberry32(def.seed + 3));
+    this.scene.add(terrain.group, peaks);
+    const props = new Props(track, this.scene);
+    this.props = props;
+    this.world = { track, terrain, peaks, props, rails: props.railSegs, treeHit: (x, z, r) => props.treeHit(x, z, r), others: [] };
+    this.trails.clear();
+    console.log(`track ${def.id}: grid ${track.nx}x${track.nz}, ${terrain.chunks.length} chunks, ${props.treeCount} trees, ${track.features.length} features, built in ${(performance.now() - t0).toFixed(0)} ms`);
+    $('loading').classList.add('hidden');
+    return this.world;
+  }
+
+  setTimeOfDay(todId) { const p = TOD_PRESETS.find((x) => x.id === todId) || TOD_PRESETS[1]; this.sky.setPreset(p); }
+  setWeather(wid) { this.weather = WEATHER.find((w) => w.id === wid) || WEATHER[0]; this.sky.setWeather(this.weather); }
+
+  // ---------- menus ----------
+  show(id) {
+    for (const s of document.querySelectorAll('.screen')) if (s.id !== 'loading') s.classList.toggle('hidden', s.id !== id);
+    this.screen = id;
+    const first = id && document.querySelector(`#${id} .btn.primary, #${id} .btn, #${id} .card`);
+    if (first && this.input.lastDevice === 'gamepad') first.focus();
+    if (id === 'riders') this.showPreview(true); else this.showPreview(false);
+  }
+
+  setupMenus() {
+    document.body.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      this.audio.start(); this.audio.event({ type: 'ui', ok: true });
+      const a = b.dataset.act;
+      if (a === 'back') { this.saveProfile(); this.show(this.backTo || 'title'); this.backTo = null; this.updateProfileLine(); }
+      else if (a === 'riders') { this.backTo = 'title'; this.show('riders'); }
+      else if (a === 'settings') { this.backTo = this.race ? 'pause' : 'title'; this.show('settings'); }
+      else if (a === 'quick') this.quickPlay();
+      else if (a === 'private') this.show('join');
+      else this.openSetup(a);
+    });
+    // riders
+    const rg = $('riderGrid');
+    RIDERS.forEach((r) => {
+      const c = document.createElement('button'); c.className = 'card'; c.dataset.rider = r.id;
+      const bar = (k) => `<span>${k}</span><i style="width:${Math.round(((r.stats[k] ?? 1) - 0.85) / 0.3 * 100)}%"></i>`;
+      c.innerHTML = `<div class="sw" style="background:linear-gradient(90deg,#${r.colors.jacket.toString(16).padStart(6, '0')},#${r.colors.accent.toString(16).padStart(6, '0')})"></div><div class="nm">${r.name}</div><div class="st">${r.style}<br>Signature: ${r.signature}</div><div class="bars">${['speed', 'turn', 'air', 'accel', 'grip', 'boost'].map(bar).join('')}</div>`;
+      c.onclick = () => { this.profile.rider = r.id; this.refreshCards(); this.showPreview(true); this.audio.start(); this.audio.event({ type: 'ui', ok: true }); };
+      rg.appendChild(c);
+    });
+    const bg = $('boardGrid');
+    BOARDS.forEach((b) => {
+      const c = document.createElement('button'); c.className = 'card'; c.dataset.board = b.id;
+      c.innerHTML = `<div class="sw" style="background:#${b.color.toString(16).padStart(6, '0')}"></div><div class="nm">${b.name}</div><div class="bars"><span>speed</span><i style="width:${b.speed * 25}%"></i><span>turn</span><i style="width:${b.turn * 25}%"></i><span>air</span><i style="width:${b.air * 25}%"></i></div>`;
+      c.onclick = () => { this.profile.board = b.id; this.refreshCards(); this.showPreview(true); };
+      bg.appendChild(c);
+    });
+    $('nameInput').value = this.profile.name;
+    $('nameInput').oninput = (e) => { this.profile.name = e.target.value.slice(0, 16) || 'Rider'; };
+    // tracks
+    const tg = $('trackGrid');
+    TRACKS.forEach((t) => {
+      const c = document.createElement('button'); c.className = 'card'; c.dataset.track = t.id;
+      c.innerHTML = `<div class="nm">${t.name}</div><div class="st">${t.desc}</div><div class="muted">${(t.length / 1000).toFixed(1)} km · ${t.slope}° avg</div>`;
+      c.onclick = () => { this.setupTrack = t.id; $('todSel').value = t.tod; this.refreshCards(); };
+      tg.appendChild(c);
+    });
+    const fill = (sel, items) => { $(sel).innerHTML = items.map((i) => `<option value="${i.id}">${i.name}</option>`).join(''); };
+    fill('todSel', TOD_PRESETS); fill('weatherSel', WEATHER); fill('lTrack', TRACKS); fill('lTod', TOD_PRESETS); fill('lWeather', WEATHER);
+    $('setupGo').onclick = () => this.startOffline();
+    // settings
+    const bind = (id, get, set) => { const el = $(id); el.value = get(); el.onchange = el.oninput = () => { set(el.value); this.saveProfile(); }; };
+    bind('qualSel', () => this.profile.quality, (v) => { this.profile.quality = v; this.dynScale = 1; this.applyQuality(); });
+    bind('auroraSel', () => String(this.profile.aurora), (v) => { this.profile.aurora = +v; this.sky.setAurora(+v); });
+    for (const k of ['master', 'music', 'sfx', 'voice']) bind('vol' + k[0].toUpperCase() + k.slice(1), () => this.profile.vol[k], (v) => { this.profile.vol[k] = +v; this.audio.vol[k] = +v; this.audio.applyVolumes(); });
+    bind('unitSel', () => this.profile.units, (v) => { this.profile.units = v; this.hud.units = v; });
+    bind('rumbleSel', () => String(this.profile.rumble), (v) => { this.profile.rumble = +v; this.input.rumbleScale = +v; this.input.rumble(0.6, 0.6, 200); });
+    bind('hudSel', () => this.profile.hud, (v) => { this.profile.hud = v; this.hud.minimal = v === 'minimal'; });
+    // private rooms
+    $('createRoom').onclick = () => this.online((net) => net.create({ track: 'glacier', tod: 'bluebird', weather: 'clear', bots: true }));
+    $('joinRoom').onclick = () => { const code = $('codeInput').value.trim().toUpperCase(); if (code.length === 6) this.online((net) => net.join(code)); else this.toast('Enter the 6-letter room code'); };
+    $('lobbyLeave').onclick = () => { this.net?.leave(); this.show('title'); };
+    $('lobbyStart').onclick = () => this.net?.begin();
+    for (const id of ['lTrack', 'lTod', 'lWeather', 'lBots']) $(id).onchange = () => this.net?.settings({ track: $('lTrack').value, tod: $('lTod').value, weather: $('lWeather').value, bots: $('lBots').value === '1' });
+    // pause and results
+    $('resume').onclick = () => this.setPaused(false);
+    $('restart').onclick = () => { this.setPaused(false); if (this.race?.role === 'offline') this.startOffline(this.lastOffline); };
+    $('camBtn').onclick = () => { const m = this.chase.cycle(); this.profile.cam = this.chase.mode; $('camBtn').textContent = `Camera: ${m}`; };
+    $('quit').onclick = () => this.quitToMenu();
+    $('resMenu').onclick = () => this.quitToMenu();
+    $('resNext').onclick = () => { if (this.race?.role === 'offline') this.startOffline(this.lastOffline); else { this.endRace(); this.showLobby(); } };
+    this.refreshCards();
+    this.updateProfileLine();
+    const params = new URLSearchParams(location.search);
+    if (params.get('room')) this.pendingJoin = params.get('room').toUpperCase();
+  }
+
+  refreshCards() {
+    document.querySelectorAll('[data-rider]').forEach((c) => c.classList.toggle('sel', c.dataset.rider === this.profile.rider));
+    document.querySelectorAll('[data-board]').forEach((c) => c.classList.toggle('sel', c.dataset.board === this.profile.board));
+    document.querySelectorAll('[data-track]').forEach((c) => c.classList.toggle('sel', c.dataset.track === this.setupTrack));
+  }
+  updateProfileLine() {
+    const r = RIDERS.find((x) => x.id === this.profile.rider), b = BOARDS.find((x) => x.id === this.profile.board);
+    $('profileLine').textContent = `${this.profile.name} · riding ${r?.name} on the ${b?.name}`;
+    this.net?.profile({ name: this.profile.name, rider: this.profile.rider, board: this.profile.board });
+  }
+
+  showPreview(on) {
+    if (this.preview) { this.scene.remove(this.preview.root); this.preview = null; }
+    if (!on || !this.world) return;
+    const r = RIDERS.find((x) => x.id === this.profile.rider), b = BOARDS.find((x) => x.id === this.profile.board);
+    this.preview = new RiderModel(r, b);
+    const p = this.world.track.centreAt(-14, 0);
+    this.previewSt = { x: p.x, y: p.y, z: p.z, yaw: p.th, pitch: 0, roll: 0, mode: 'ground', nx: 0, ny: 1, nz: 0, edge: 0, crouch: 0.25, grab: -1, speed: 0, switch: false, spinVel: 0 };
+    const n = this.world.track.normalAt(p.x, p.z); this.previewSt.nx = n.x; this.previewSt.ny = n.y; this.previewSt.nz = n.z;
+    this.scene.add(this.preview.root);
+  }
+
+  openSetup(mode) {
+    this.setupMode = mode;
+    $('setupTitle').textContent = { practice: 'Practice vs bots', trick: 'Trick Run', timetrial: 'Time Trial', free: 'Free Ride' }[mode] || mode;
+    $('botRow').classList.toggle('hidden', !(mode === 'practice' || mode === 'trick'));
+    this.setupTrack = this.setupTrack || this.world?.track.def.id || 'glacier';
+    const t = TRACKS.find((x) => x.id === this.setupTrack);
+    $('todSel').value = t.tod; $('weatherSel').value = this.weather.id;
+    this.refreshCards(); this.backTo = 'title'; this.show('setup');
+  }
+
+  // ---------- offline races ----------
+  async startOffline(o) {
+    o = o || { mode: this.setupMode, track: this.setupTrack, tod: $('todSel').value, weather: $('weatherSel').value, bots: +$('botSel').value };
+    this.lastOffline = o;
+    this.endRace();
+    await this.loadTrack(o.track);
+    this.setTimeOfDay(o.tod); this.setWeather(o.weather);
+    const entrants = [{ id: 1, name: this.profile.name, rider: this.profile.rider, board: this.profile.board }];
+    const nb = o.mode === 'practice' || o.mode === 'trick' ? o.bots : 0;
+    entrants.push(...this.makeBots(nb, Date.now() % 1e6, [this.profile.rider], 1));
+    this.beginRace({ mode: o.mode === 'practice' ? 'race' : o.mode, role: 'offline', localId: 1, entrants, startAt: this.now() + 4500, seed: 11, autopilot: new URLSearchParams(location.search).has('autopilot') });
+  }
+
+  makeBots(n, seed, taken, idBase) {
+    const rand = mulberry32(seed); const bots = [];
+    const pool = RIDERS.filter((r) => !taken.includes(r.id));
+    for (let i = 0; i < n; i++) {
+      const r = pool.length ? pool.splice(Math.floor(rand() * pool.length), 1)[0] : RIDERS[Math.floor(rand() * RIDERS.length)];
+      bots.push({ id: -(i + 1), name: r.name, rider: r.id, board: BOARDS[Math.floor(rand() * 5)].id, bot: true });
+    }
+    return bots;
+  }
+
+  beginRace(opts) {
+    this.audio.start(); this.audio.startMusic();
+    this.race = new Race(this, { ...opts, net: opts.role === 'offline' ? null : this.net });
+    this.chase.reset();
+    this.hud.show(true); this.hud.dots = null;
+    this.props.setStartLights(0, false);
+    this.show(null);
+    $('finishBanner').classList.add('hidden');
+  }
+
+  endRace() {
+    if (!this.race) return;
+    this.race.dispose(); this.race = null;
+    this.hud.show(false); this.audio.silence();
+    $('tags').innerHTML = ''; this.hud.tags.clear();
+  }
+
+  quitToMenu() {
+    if (this.race && this.race.role !== 'offline') this.net?.leave();
+    this.endRace(); this.setPaused(false); this.audio.stopMusic();
+    this.show('title');
+  }
+
+  setPaused(p) {
+    this.paused = p && this.race?.role === 'offline';
+    if (p) { this.pauseStart = this.now(); $('pauseNote').textContent = this.race?.role !== 'offline' ? 'Online race: the race keeps going while this menu is open.' : ''; $('restart').classList.toggle('hidden', this.race?.role !== 'offline'); $('camBtn').textContent = `Camera: ${CAM_MODES[this.chase.mode]}`; this.show('pause'); }
+    else { if (this.pauseStart && this.race && this.race.role === 'offline' && this.paused === false) this.race.startAt += this.now() - this.pauseStart; this.pauseStart = 0; this.show(null); }
+    if (!p) this.paused = false;
+  }
+
+  showResults(results, race) {
+    setTimeout(() => {
+      if (this.race !== race) return;
+      const me = race.localId;
+      $('resTitle').textContent = race.mode === 'trick' ? 'Trick Run results' : race.mode === 'timetrial' ? 'Time Trial' : 'Race results';
+      const rows = results.map((r) => `<tr class="${r.id === me ? 'me' : ''}"><td>${r.dnf ? 'DNF' : ordinal(r.rank)}</td><td>${r.name}${r.bot ? ' <span class="muted">bot</span>' : ''}</td><td class="r">${r.dnf ? '–' : fmtTime(r.time)}</td><td class="r">${(r.score || 0).toLocaleString()} pts</td></tr>`).join('');
+      $('resTable').innerHTML = `<tr><th>#</th><th>Rider</th><th class="r">Time</th><th class="r">Tricks</th></tr>${rows}`;
+      const pb = race.loadPB();
+      $('resInfo').textContent = race.role === 'offline' ? (pb ? `Personal best on ${race.track.def.name}: ${fmtTime(pb.time)}` : '') : race.role === 'host' ? 'Back to the lobby in a few seconds.' : 'Waiting for the host…';
+      $('resNext').textContent = race.role === 'offline' ? 'Race again' : 'Back to lobby';
+      $('resNext').disabled = race.role !== 'offline';
+      this.show('results');
+      if (race.role === 'host') setTimeout(() => { if (this.race === race) this.net.raceOver(); }, 9000);
+    }, 3500);
+  }
+
+  // ---------- online ----------
+  async online(action) {
+    this.audio.start();
+    if (!this.net) {
+      this.net = new Net();
+      this.net.on('room', (r) => this.onRoom(r));
+      this.net.on('start', (m) => this.onStart(m));
+      this.net.on('error', (msg) => this.toast(msg));
+      this.net.on('msg', (from, ch, m) => this.race?.onNet(from, ch, m));
+      this.net.on('left', (id) => { if (this.race) { const e = this.race.byId.get(id); if (e) { e.dnf = true; this.race.remove(id); this.hud.dots = null; this.toast(`${e.name} left`); } } });
+      this.net.on('hostChanged', (id) => { if (this.race && id === this.net.id) this.race.becomeHost(); else if (this.race) this.toast('Host changed'); });
+      this.net.on('disconnected', () => { this.toast('Disconnected from the server'); if (this.race && this.race.role !== 'offline') this.quitToMenu(); this.net = null; });
+    }
+    try { await this.net.connect({ name: this.profile.name, rider: this.profile.rider, board: this.profile.board }); }
+    catch (e) { this.toast(e.message); this.net = null; return; }
+    action(this.net);
+  }
+
+  quickPlay() { this.online((net) => { this.toast('Finding a room…'); net.quick(); }); }
+
+  onRoom(r) {
+    if (!r) { if (!this.race) this.show('title'); return; }
+    if (this.race && this.race.role !== 'offline') {
+      if (r.state === 'lobby' && this.race.phase === 'done') { this.endRace(); this.showLobby(); }
+      return;
+    }
+    if (!this.race) this.showLobby();
+  }
+
+  showLobby() {
+    const r = this.net?.room; if (!r) { this.show('title'); return; }
+    $('lobbyTitle').textContent = r.public ? 'Quick Play' : 'Private room';
+    $('lobbyCode').textContent = r.public ? '' : r.code;
+    const host = r.hostId === this.net.id;
+    $('lobbySettings').classList.toggle('hidden', r.public || !host);
+    $('lobbyStart').classList.toggle('hidden', r.public || !host);
+    if (!r.public && host) { $('lTrack').value = r.settings.track; $('lTod').value = r.settings.tod; $('lWeather').value = r.settings.weather; $('lBots').value = r.settings.bots ? '1' : '0'; }
+    const name = (id) => RIDERS.find((x) => x.id === id)?.name || id;
+    $('lobbyPlayers').innerHTML = r.players.map((p) => `<li><span>${escapeHtml(p.name)} <span class="muted">${name(p.rider)}</span></span><span class="host">${p.id === r.hostId ? 'host' : ''}${p.id === this.net.id ? ' (you)' : ''}</span></li>`).join('');
+    const track = TRACKS.find((t) => t.id === r.settings.track);
+    this.lobbyInfo = () => {
+      if (!this.net?.room || this.screen !== 'lobby') return;
+      const rr = this.net.room;
+      const left = rr.timerEnd ? Math.max(0, Math.ceil((rr.timerEnd - this.net.serverNow()) / 1000)) : null;
+      $('lobbyInfo').textContent = rr.public
+        ? `${rr.players.length}/${MAX_PLAYERS} riders · ${left != null ? `race starts in ${left}s` : 'waiting'} · track picked at the start · bots fill empty slots`
+        : `${track?.name} · ${rr.players.length}/${MAX_PLAYERS} riders · share the code or link: ${location.origin}/?room=${rr.code}`;
+    };
+    this.lobbyInfo();
+    if (this.screen !== 'lobby') this.show('lobby');
+    if (!r.public && track && this.world?.track.def.id !== track.id) this.loadTrack(track.id).then(() => { this.setTimeOfDay(r.settings.tod); this.setWeather(r.settings.weather); });
+  }
+
+  async onStart(m) {
+    const r = this.net.room;
+    this.endRace();
+    const s = m.settings;
+    await this.loadTrack(s.track);
+    this.setTimeOfDay(s.tod); this.setWeather(s.weather);
+    const players = m.grid.map((id) => r.players.find((p) => p.id === id)).filter(Boolean);
+    const entrants = players.map((p) => ({ id: p.id, name: p.name, rider: p.rider, board: p.board }));
+    if (s.bots) entrants.push(...this.makeBots(Math.max(0, 6 - entrants.length), m.seed, players.map((p) => p.rider), 0));
+    const startAt = m.startAt - this.net.offset - Date.now() + this.now();
+    this.beginRace({ mode: 'race', role: this.net.isHost ? 'host' : 'client', localId: this.net.id, entrants, startAt, seed: m.seed, autopilot: new URLSearchParams(location.search).has('autopilot') });
+  }
+
+  // ---------- menu navigation by gamepad / keys ----------
+  navMenu() {
+    const m = this.input.menu; if (!this.screen) return;
+    const root = $(this.screen); if (!root) return;
+    const items = [...root.querySelectorAll('.btn, .card, select, input')].filter((e) => e.offsetParent && !e.disabled && !e.classList.contains('hidden'));
+    if (!items.length) return;
+    let cur = document.activeElement;
+    if (!items.includes(cur)) cur = null;
+    const dir = m.up ? [0, -1] : m.down ? [0, 1] : m.left ? [-1, 0] : m.right ? [1, 0] : null;
+    if (dir) {
+      if (cur && cur.tagName === 'SELECT' && (dir[0] !== 0)) { cur.selectedIndex = Math.max(0, Math.min(cur.options.length - 1, cur.selectedIndex + dir[0])); cur.dispatchEvent(new Event('change')); return; }
+      if (cur && cur.type === 'range' && dir[0] !== 0) { cur.value = +cur.value + dir[0] * 0.05; cur.dispatchEvent(new Event('input')); return; }
+      if (!cur) { items[0].focus(); return; }
+      const a = cur.getBoundingClientRect(), ax = a.x + a.width / 2, ay = a.y + a.height / 2;
+      let best = null, bd = Infinity;
+      for (const e of items) {
+        if (e === cur) continue;
+        const b = e.getBoundingClientRect(), bx = b.x + b.width / 2, by = b.y + b.height / 2;
+        const dx = bx - ax, dy = by - ay;
+        if (dx * dir[0] + dy * dir[1] <= 4) continue;
+        const d = Math.abs(dir[0] ? dx : dy) + Math.abs(dir[0] ? dy : dx) * 2.5;
+        if (d < bd) { bd = d; best = e; }
+      }
+      if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); this.audio.event({ type: 'ui' }); }
+    }
+    if (m.ok && cur && this.input.lastDevice === 'gamepad') cur.click();
+    if (m.back) { if (this.screen === 'pause') this.setPaused(false); else if (this.screen !== 'title' && this.screen !== 'results' && this.screen !== 'lobby') { const back = root.querySelector('[data-act="back"]'); if (back) back.click(); } }
+  }
+
+  // ---------- main loop ----------
+  async start() {
+    await this.loadTrack('glacier');
+    this.setTimeOfDay('bluebird'); this.setWeather('clear');
+    this.show('title');
+    $('deviceHint').textContent = 'Gamepad or keyboard · press Enter / A to select';
+    if (this.pendingJoin) { const code = this.pendingJoin; this.pendingJoin = null; this.online((net) => net.join(code)); }
+    let last = performance.now();
+    const loop = (t) => {
+      requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (t - last) / 1000); last = t;
+      this.frame(dt, t);
+    };
+    requestAnimationFrame(loop);
+    // menus need a user gesture before audio can start
+    addEventListener('pointerdown', () => this.audio.start(), { once: true });
+    addEventListener('keydown', () => this.audio.start(), { once: true });
+  }
+
+  frame(dt, t) {
+    this.time += dt; this.shared.uTime.value = this.time;
+    const inp = this.input.poll(dt);
+    if (this.screen) this.navMenu();
+    if (this.input.pause && this.race) { if (this.screen === 'pause') this.setPaused(false); else if (!this.screen) this.setPaused(true); }
+    const race = this.race;
+    if (race && !this.paused) {
+      if (this.input.camToggle) { this.chase.cycle(); this.profile.cam = this.chase.mode; }
+      race.update(dt, this.screen ? { steer: 0, pitch: 0, jump: false, boost: false, brake: false, grab: 0, tweak: false, rx: 0, ry: 0 } : inp);
+      race.recordGhost();
+      const L = race.local;
+      if (L) {
+        if (race.phase === 'grid' && race.raceTime < -3.6) this.chase.flyover(dt, race.track, this.time, L.st);
+        else { if (this.chase.wasFly) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : 0 }); }
+        this.chase.wasFly = race.phase === 'grid' && race.raceTime < -3.6;
+        this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
+        this.hud.update(race, this.camera);
+      }
+      this.props.update(dt, this.time, race.cheer || 0);
+      if (race.cheer) race.cheer = Math.max(0, race.cheer - dt * 0.08);
+    } else if (!race && this.world) {
+      if (this.preview) { this.preview.update(this.previewSt, dt); this.chase.flyover(dt, this.world.track, this.time, this.previewSt); }
+      else this.chase.flyover(dt, this.world.track, this.time, null);
+      this.props.update(dt, this.time, 0);
+      if (this.screen === 'lobby') this.lobbyInfo?.();
+    }
+    // world systems
+    const focus = race?.local ? race.local.st : { x: this.camera.position.x, y: this.camera.position.y - 20, z: this.camera.position.z };
+    this.camera.updateMatrixWorld();
+    this.sky.update(dt, this.camera, focus);
+    this.props.setNight(this.sky.night);
+    this.renderer.toneMappingExposure = this.sky.exposure;
+    const pl = this.sky.hemi.color.clone().multiplyScalar(this.sky.hemi.intensity * 0.75).add(this.sky.sun.color.clone().multiplyScalar(this.sky.sun.intensity * 0.22));
+    this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);
+    this.particles.update(dt, this.camera.position, this.weather, this.time);
+    this.world?.terrain.update(this.camera.position, this.q.lod);
+    this.composer.render();
+    this.adaptResolution(dt);
+  }
+
+  // dynamic resolution keeps the frame rate inside the chosen tier
+  adaptResolution(dt) {
+    this.frameAvg = this.frameAvg * 0.95 + dt * 1000 * 0.05;
+    this.adaptT = (this.adaptT || 0) + dt;
+    if (this.adaptT < 2) return;
+    this.adaptT = 0;
+    let s = this.dynScale;
+    if (this.frameAvg > 21 && s > 0.6) s -= 0.1; else if (this.frameAvg < 14 && s < 1) s += 0.05;
+    if (s !== this.dynScale) { this.dynScale = Math.round(s * 100) / 100; this.renderer.setPixelRatio(this.basePR * this.dynScale); this.resize(); }
+  }
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+
+const app = new App();
+window.app = app;
+app.start().catch((e) => { console.error(e); $('loadMsg').textContent = 'Something went wrong: ' + e.message; });

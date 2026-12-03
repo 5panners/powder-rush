@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Powder Rush</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="loading" class="screen center"><div class="logo">POWDER<span>RUSH</span></div><div id="loadMsg">Building the mountain…</div><div class="spinner"></div></div>
+
+  <!-- title -->
+  <div id="title" class="screen hidden">
+    <div class="menuCol">
+      <div class="logo">POWDER<span>RUSH</span></div>
+      <div class="tagline">Arcade downhill snowboard racing</div>
+      <button class="btn primary" data-act="quick">Quick Play <small>online, up to 8 riders</small></button>
+      <button class="btn" data-act="private">Private Room <small>race friends with a code</small></button>
+      <button class="btn" data-act="practice">Practice <small>race the bots</small></button>
+      <button class="btn" data-act="trick">Trick Run <small>score attack vs bots</small></button>
+      <button class="btn" data-act="timetrial">Time Trial <small>beat your ghost</small></button>
+      <button class="btn" data-act="free">Free Ride</button>
+      <div class="row">
+        <button class="btn half" data-act="riders">Rider &amp; Board</button>
+        <button class="btn half" data-act="settings">Settings</button>
+      </div>
+      <div id="profileLine" class="muted"></div>
+    </div>
+    <div class="hint" id="deviceHint"></div>
+  </div>
+
+  <!-- rider select -->
+  <div id="riders" class="screen hidden">
+    <div class="panel wide">
+      <h2>Choose your rider</h2>
+      <div id="riderGrid" class="grid"></div>
+      <h3>Board</h3>
+      <div id="boardGrid" class="grid boards"></div>
+      <div class="row"><label>Name <input id="nameInput" maxlength="16" /></label><button class="btn half primary" data-act="back">Done</button></div>
+    </div>
+  </div>
+
+  <!-- setup (offline modes and private room creation) -->
+  <div id="setup" class="screen hidden">
+    <div class="panel">
+      <h2 id="setupTitle">Practice</h2>
+      <h3>Track</h3>
+      <div id="trackGrid" class="grid tracks"></div>
+      <div class="row">
+        <label>Time of day <select id="todSel"></select></label>
+        <label>Weather <select id="weatherSel"></select></label>
+      </div>
+      <div class="row" id="botRow">
+        <label>Bots <select id="botSel"><option>0</option><option>1</option><option>3</option><option selected>5</option><option>7</option></select></label>
+      </div>
+      <div class="row"><button class="btn half" data-act="back">Back</button><button class="btn half primary" id="setupGo">Ride</button></div>
+    </div>
+  </div>
+
+  <!-- lobby -->
+  <div id="lobby" class="screen hidden">
+    <div class="panel">
+      <h2 id="lobbyTitle">Lobby</h2>
+      <div id="lobbyCode" class="code"></div>
+      <div id="lobbyInfo" class="muted"></div>
+      <ul id="lobbyPlayers" class="players"></ul>
+      <div id="lobbySettings" class="row hidden">
+        <label>Track <select id="lTrack"></select></label>
+        <label>Time <select id="lTod"></select></label>
+        <label>Weather <select id="lWeather"></select></label>
+        <label>Bots <select id="lBots"><option value="1">On</option><option value="0">Off</option></select></label>
+      </div>
+      <div class="row"><button class="btn half" id="lobbyLeave">Leave</button><button class="btn half primary" id="lobbyStart">Start race</button></div>
+    </div>
+  </div>
+
+  <!-- join by code -->
+  <div id="join" class="screen hidden">
+    <div class="panel">
+      <h2>Private room</h2>
+      <button class="btn primary" id="createRoom">Create a room</button>
+      <div class="row"><label>Room code <input id="codeInput" maxlength="6" placeholder="ABC123" /></label><button class="btn half" id="joinRoom">Join</button></div>
+      <button class="btn" data-act="back">Back</button>
+    </div>
+  </div>
+
+  <!-- settings -->
+  <div id="settings" class="screen hidden">
+    <div class="panel">
+      <h2>Settings</h2>
+      <div class="row"><label>Graphics <select id="qualSel"><option value="ultra">Ultra</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+        <label>Aurora <select id="auroraSel"><option value="0">Off</option><option value="0.6">Calm</option><option value="1" selected>Bright</option><option value="1.6">Storm</option></select></label></div>
+      <div class="row"><label>Master <input type="range" id="volMaster" min="0" max="1" step="0.05" /></label><label>Music <input type="range" id="volMusic" min="0" max="1" step="0.05" /></label></div>
+      <div class="row"><label>Effects <input type="range" id="volSfx" min="0" max="1" step="0.05" /></label><label>Commentator <input type="range" id="volVoice" min="0" max="1" step="0.05" /></label></div>
+      <div class="row"><label>Speed <select id="unitSel"><option value="kmh">km/h</option><option value="mph">mph</option></select></label><label>Rumble <select id="rumbleSel"><option value="1">On</option><option value="0.5">Low</option><option value="0">Off</option></select></label><label>HUD <select id="hudSel"><option value="full">Full</option><option value="minimal">Minimal</option></select></label></div>
+      <h3>Controls</h3>
+      <table class="controls">
+        <tr><th>Action</th><th>Gamepad</th><th>Keyboard</th></tr>
+        <tr><td>Steer / carve</td><td>Left stick</td><td>A / D, ← / →</td></tr>
+        <tr><td>Tuck · Lean forward</td><td>Stick down · up</td><td>S · W</td></tr>
+        <tr><td>Charge + jump</td><td>A / Cross (hold, release)</td><td>Space</td></tr>
+        <tr><td>Spin · Flip (air)</td><td>Stick left/right · up/down</td><td>A/D · W/S</td></tr>
+        <tr><td>Grabs</td><td>LB RB LT RT</td><td>J K L ;</td></tr>
+        <tr><td>Tweak</td><td>Right stick while grabbing</td><td>Grab + Shift</td></tr>
+        <tr><td>Boost (full meter = Super Boost)</td><td>X / Square</td><td>Shift or E</td></tr>
+        <tr><td>Brake</td><td>B / Circle</td><td>Q</td></tr>
+        <tr><td>Signature trick</td><td>LB + RB in the air at full boost</td><td>J + K</td></tr>
+        <tr><td>Look back · Camera</td><td>R3 · Y</td><td>Tab · C</td></tr>
+        <tr><td>Pause</td><td>Menu</td><td>Esc</td></tr>
+      </table>
+      <button class="btn primary" data-act="back">Done</button>
+    </div>
+  </div>
+
+  <!-- pause -->
+  <div id="pause" class="screen hidden">
+    <div class="panel narrow">
+      <h2>Paused</h2>
+      <div id="pauseNote" class="muted"></div>
+      <button class="btn primary" id="resume">Resume</button>
+      <button class="btn" id="restart">Restart</button>
+      <button class="btn" id="camBtn">Camera: chase</button>
+      <button class="btn" id="quit">Quit to menu</button>
+    </div>
+  </div>
+
+  <!-- results -->
+  <div id="results" class="screen hidden">
+    <div class="panel">
+      <h2 id="resTitle">Results</h2>
+      <table id="resTable" class="results"></table>
+      <div id="resInfo" class="muted"></div>
+      <div class="row"><button class="btn half" id="resMenu">Menu</button><button class="btn half primary" id="resNext">Race again</button></div>
+    </div>
+  </div>
+
+  <!-- HUD -->
+  <div id="hud" class="hidden">
+    <div id="tags"></div>
+    <div id="tl"><div id="pos"></div><div id="progress"><div class="line"></div></div></div>
+    <div id="tr"><div id="timer"></div><div id="split"></div><div id="score"></div></div>
+    <div id="bc"><div id="popups"></div><div id="combo"></div><div id="comboList"></div><div id="boost"><div id="boostFill"></div><span>BOOST</span></div></div>
+    <div id="br"><div id="speed"></div></div>
+    <div id="countdown"></div>
+    <div id="flash"></div>
+    <div id="warn"></div>
+    <div id="feed"></div>
+    <div id="netInfo"></div>
+    <div id="finishBanner" class="hidden"><div class="big"></div><div class="small"></div></div>
+  </div>
+
+  <div id="toast"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

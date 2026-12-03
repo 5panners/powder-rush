@@ -1,0 +1,9 @@
+{
+  "name": "powder-rush",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Arcade multiplayer downhill snowboard racing in the browser (WebRTC)",
+  "scripts": { "start": "node server.js 8100" },
+  "dependencies": { "ws": "^8.18.0" }
+}

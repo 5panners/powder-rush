@@ -1,0 +1,155 @@
+// GPU-drawn, CPU-simulated particles: carve spray, powder plumes, landing bursts, boost sparks, fireworks;
+// plus falling snow that wraps around the camera.
+import * as THREE from 'three';
+
+const VS = `
+attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
+varying float vAlpha; varying vec3 vColor;
+uniform float uScale;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = aSize * uScale / max(0.5, -mv.z);
+  vAlpha = aAlpha; vColor = aColor;
+}`;
+const FS = `
+varying float vAlpha; varying vec3 vColor;
+uniform vec3 uLight;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float r = length(c);
+  if (r > 0.5) discard;
+  float soft = smoothstep(0.5, 0.0, r);
+  float shade = 0.8 + 0.35 * (0.5 - c.y);
+  gl_FragColor = vec4(vColor * uLight * shade, vAlpha * soft);
+}`;
+
+class Pool {
+  constructor(scene, max, additive) {
+    this.max = max; this.n = 0;
+    this.p = new Float32Array(max * 3); this.v = new Float32Array(max * 3); this.life = new Float32Array(max); this.age = new Float32Array(max);
+    this.size = new Float32Array(max); this.grow = new Float32Array(max); this.alpha = new Float32Array(max); this.col = new Float32Array(max * 3); this.drag = new Float32Array(max); this.grav = new Float32Array(max);
+    const g = new THREE.BufferGeometry();
+    this.aPos = new THREE.BufferAttribute(this.p, 3).setUsage(THREE.DynamicDrawUsage);
+    this.aSize = new THREE.BufferAttribute(new Float32Array(max), 1).setUsage(THREE.DynamicDrawUsage);
+    this.aAlpha = new THREE.BufferAttribute(new Float32Array(max), 1).setUsage(THREE.DynamicDrawUsage);
+    this.aCol = new THREE.BufferAttribute(this.col, 3).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('position', this.aPos); g.setAttribute('aSize', this.aSize); g.setAttribute('aAlpha', this.aAlpha); g.setAttribute('aColor', this.aCol);
+    this.uniforms = { uScale: { value: 600 }, uLight: { value: new THREE.Color(1, 1, 1) } };
+    this.mat = new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: FS, uniforms: this.uniforms, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending });
+    this.points = new THREE.Points(g, this.mat); this.points.frustumCulled = false; this.points.renderOrder = 5;
+    scene.add(this.points);
+  }
+  spawn(x, y, z, vx, vy, vz, life, size, grow, alpha, r, g, b, drag = 1.5, grav = 3) {
+    if (this.n >= this.max) return;
+    const i = this.n++;
+    this.p[i * 3] = x; this.p[i * 3 + 1] = y; this.p[i * 3 + 2] = z;
+    this.v[i * 3] = vx; this.v[i * 3 + 1] = vy; this.v[i * 3 + 2] = vz;
+    this.life[i] = life; this.age[i] = 0; this.size[i] = size; this.grow[i] = grow; this.alpha[i] = alpha;
+    this.col[i * 3] = r; this.col[i * 3 + 1] = g; this.col[i * 3 + 2] = b; this.drag[i] = drag; this.grav[i] = grav;
+  }
+  update(dt) {
+    const sz = this.aSize.array, al = this.aAlpha.array;
+    for (let i = 0; i < this.n; i++) {
+      this.age[i] += dt;
+      if (this.age[i] >= this.life[i]) {
+        const j = --this.n;
+        if (i !== j) {
+          for (let c = 0; c < 3; c++) { this.p[i * 3 + c] = this.p[j * 3 + c]; this.v[i * 3 + c] = this.v[j * 3 + c]; this.col[i * 3 + c] = this.col[j * 3 + c]; }
+          this.life[i] = this.life[j]; this.age[i] = this.age[j]; this.size[i] = this.size[j]; this.grow[i] = this.grow[j]; this.alpha[i] = this.alpha[j]; this.drag[i] = this.drag[j]; this.grav[i] = this.grav[j];
+        }
+        i--; continue;
+      }
+      const d = Math.exp(-this.drag[i] * dt);
+      this.v[i * 3] *= d; this.v[i * 3 + 1] = this.v[i * 3 + 1] * d - this.grav[i] * dt; this.v[i * 3 + 2] *= d;
+      this.p[i * 3] += this.v[i * 3] * dt; this.p[i * 3 + 1] += this.v[i * 3 + 1] * dt; this.p[i * 3 + 2] += this.v[i * 3 + 2] * dt;
+      const t = this.age[i] / this.life[i];
+      sz[i] = this.size[i] + this.grow[i] * t;
+      al[i] = this.alpha[i] * (1 - t) * Math.min(1, t * 8);
+    }
+    this.points.geometry.setDrawRange(0, this.n);
+    this.aPos.needsUpdate = this.aSize.needsUpdate = this.aAlpha.needsUpdate = this.aCol.needsUpdate = true;
+  }
+}
+
+export class Particles {
+  constructor(scene, quality = 1) {
+    this.snow = new Pool(scene, Math.round(9000 * quality), false);
+    this.glow = new Pool(scene, Math.round(3000 * quality), true);
+    this.q = quality;
+    this.buildSnowfall(scene);
+  }
+
+  buildSnowfall(scene) {
+    const n = 16000, pos = new Float32Array(n * 3), seed = new Float32Array(n);
+    for (let i = 0; i < n; i++) { pos[i * 3] = Math.random(); pos[i * 3 + 1] = Math.random(); pos[i * 3 + 2] = Math.random(); seed[i] = Math.random(); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    this.fallU = { uCam: { value: new THREE.Vector3() }, uTime: { value: 0 }, uBox: { value: 70 }, uAmount: { value: 0 }, uWind: { value: new THREE.Vector2(2, 1) }, uLight: { value: new THREE.Color(1, 1, 1) }, uScale: { value: 600 } };
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.fallU, transparent: true, depthWrite: false,
+      vertexShader: `attribute float aSeed; uniform vec3 uCam; uniform float uTime, uBox, uAmount, uScale; uniform vec2 uWind; varying float vA;
+        void main(){
+          vec3 p = position * uBox;
+          p.y -= uTime * (1.2 + aSeed * 0.8);
+          p.x += uTime * uWind.x + sin(uTime * 0.7 + aSeed * 20.0) * 0.6;
+          p.z += uTime * uWind.y;
+          p = mod(p - uCam + uBox * 0.5, uBox) + uCam - uBox * 0.5;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = (0.05 + aSeed * 0.06) * uScale / max(0.3, -mv.z);
+          vA = step(aSeed, uAmount) * smoothstep(uBox * 0.5, uBox * 0.2, length(mv.xyz));
+        }`,
+      fragmentShader: `uniform vec3 uLight; varying float vA; void main(){ float r = length(gl_PointCoord - 0.5); if (r > 0.5 || vA < 0.01) discard; gl_FragColor = vec4(uLight, vA * smoothstep(0.5, 0.1, r) * 0.9); }`,
+    });
+    this.fall = new THREE.Points(g, mat); this.fall.frustumCulled = false; this.fall.renderOrder = 6;
+    scene.add(this.fall);
+  }
+
+  setLight(c, scale) { this.snow.uniforms.uLight.value.copy(c); this.fallU.uLight.value.copy(c); this.snow.uniforms.uScale.value = scale; this.glow.uniforms.uScale.value = scale; this.fallU.uScale.value = scale; }
+
+  // per-rider effects from the physics state
+  rider(st, dt, color) {
+    const sp = st.speed, rnd = Math.random;
+    if (st.mode === 'ground') {
+      const fx = Math.sin(st.yaw), fz = Math.cos(st.yaw), rx = Math.cos(st.yaw), rz = -Math.sin(st.yaw);
+      const powder = st.surface === 'powder';
+      const spray = (Math.abs(st.edge) * sp * 0.6 + (st.skid || 0) * 0.5 + (powder ? sp * 0.6 : 0)) * this.q;
+      const n = Math.min(40, spray * dt * 22);
+      const side = st.edge >= 0 ? -1 : 1; // spray goes off the outside of the turn
+      for (let i = 0; i < n; i++) {
+        const tail = (rnd() - 0.6) * 1.4;
+        const x = st.x + fx * tail + rx * side * 0.15, z = st.z + fz * tail + rz * side * 0.15;
+        const out = 2 + rnd() * 4 + Math.abs(st.edge) * sp * 0.25;
+        this.snow.spawn(x, st.y + 0.1, z, rx * side * out + st.vx * 0.25 + (rnd() - 0.5) * 2, 1.5 + rnd() * 3 + (powder ? 2.5 : 0), rz * side * out + st.vz * 0.25 + (rnd() - 0.5) * 2,
+          0.5 + rnd() * 0.7 + (powder ? 0.8 : 0), 0.12 + rnd() * 0.12, powder ? 1.6 : 0.7, 0.85, 1, 1, 1, 2.2, 5);
+      }
+      if (powder && sp > 6 && rnd() < dt * 18 * this.q) this.snow.spawn(st.x - fx * 0.8, st.y + 0.4, st.z - fz * 0.8, st.vx * 0.1, 1 + rnd(), st.vz * 0.1, 2.2, 0.8, 3.5, 0.45, 1, 1, 1, 0.8, -0.1);
+    }
+    if (st.boosting) {
+      const n = Math.ceil(dt * (st.superT > 0 ? 160 : 70) * this.q);
+      for (let i = 0; i < n; i++) this.glow.spawn(st.x + (rnd() - 0.5) * 0.5, st.y + 0.3 + rnd() * 0.9, st.z + (rnd() - 0.5) * 0.5, -st.vx * 0.15 + (rnd() - 0.5) * 2, rnd() * 1.5, -st.vz * 0.15 + (rnd() - 0.5) * 2, 0.45 + rnd() * 0.3, 0.12, -0.08, 0.9, color.r * 1.6, color.g * 1.6, color.b * 1.6, 2, -0.5);
+    }
+    if (st.mode === 'rail' && rnd() < 0.7) this.glow.spawn(st.x, st.y, st.z, (rnd() - 0.5) * 3, rnd() * 3, (rnd() - 0.5) * 3, 0.3, 0.06, 0, 1, 0.8, 0.95, 1.4, 1, 9);
+  }
+
+  burst(x, y, z, n, power, vx = 0, vz = 0) {
+    for (let i = 0; i < n * this.q; i++) {
+      const a = Math.random() * 6.28, s = power * (0.4 + Math.random() * 0.8);
+      this.snow.spawn(x, y + 0.1, z, Math.cos(a) * s + vx * 0.3, 1 + Math.random() * power * 0.6, Math.sin(a) * s + vz * 0.3, 0.7 + Math.random() * 0.9, 0.15 + Math.random() * 0.2, 1.4, 0.9, 1, 1, 1, 2.4, 4);
+    }
+  }
+
+  firework(x, y, z) {
+    const c = new THREE.Color().setHSL(Math.random(), 0.9, 0.6);
+    for (let i = 0; i < 90; i++) {
+      const u = Math.random() * 2 - 1, a = Math.random() * 6.28, r = Math.sqrt(1 - u * u), s = 9 + Math.random() * 4;
+      this.glow.spawn(x, y, z, r * Math.cos(a) * s, u * s, r * Math.sin(a) * s, 1.4 + Math.random() * 0.6, 0.5, -0.3, 1, c.r * 3, c.g * 3, c.b * 3, 1.2, 4);
+    }
+  }
+
+  update(dt, camPos, weather, time) {
+    this.snow.update(dt); this.glow.update(dt);
+    this.fallU.uCam.value.copy(camPos); this.fallU.uTime.value = time; this.fallU.uAmount.value = Math.min(1, weather.snow * 0.75);
+    this.fallU.uWind.value.set(1 + weather.snow * 4, weather.snow * 2);
+    this.fall.visible = weather.snow > 0;
+  }
+}
