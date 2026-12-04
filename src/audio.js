@@ -63,7 +63,7 @@ export class Audio {
       f.connect(g); g.connect(p); p.connect(this.sfx);
       this.quad = { g, p, oscs };
     }
-    this.quad.g.gain.setTargetAtTime(near * 0.045, t, 0.12);
+    this.quad.g.gain.setTargetAtTime(near * 0.14, t, 0.12);
     this.quad.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     for (const q of this.quad.oscs) q.o.frequency.setTargetAtTime(q.hz * (1 + effort * 0.35), t, 0.2);
   }

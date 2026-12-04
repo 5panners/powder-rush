@@ -604,7 +604,7 @@ class App {
       this.drone.update(dt, race);
       const v = this._dv || (this._dv = new THREE.Vector3()), side = this._ds || (this._ds = new THREE.Vector3());
       v.subVectors(this.drone.root.position, this.camera.position);
-      const far = v.length(), near = this.drone.root.visible ? Math.max(0, 1 - far / 60) ** 1.5 : 0;
+      const far = v.length(), near = this.drone.root.visible ? Math.max(0, 1 - far / 80) ** 1.2 : 0;
       this.audio.drone(near, v.dot(side.setFromMatrixColumn(this.camera.matrixWorld, 0)) / Math.max(1, far) * 0.8, this.drone.effort);
     }
     // world systems
