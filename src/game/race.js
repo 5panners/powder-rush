@@ -168,7 +168,7 @@ export class Race {
     }
     app.audio.event(e);
     switch (e.type) {
-      case 'trick': app.hud.popup(e.name, `+${e.pts}${e.mult > 1 ? `  x${e.mult}` : ''}`); if (this.net && this.role === 'client') this.net.toHost('r', { k: 'trick', name: e.name, pts: e.pts }); if (e.pts >= 1200) app.audio.say(['Huge!', 'What a trick!', 'Massive!'][Math.floor(Math.random() * 3)]); break;
+      case 'trick': if (!this.opts.autopilot) app.earnBadges(e.name); app.hud.popup(e.name, `+${e.pts}${e.mult > 1 ? `  x${e.mult}` : ''}`); if (this.net && this.role === 'client') this.net.toHost('r', { k: 'trick', name: e.name, pts: e.pts }); if (e.pts >= 1200) app.audio.say(['Huge!', 'What a trick!', 'Massive!'][Math.floor(Math.random() * 3)]); break;
       case 'combo': app.hud.popup(`${e.n}-trick combo`, `x${e.mult}`); break;
       case 'land': app.particles.burst(r.st.x, r.st.y, r.st.z, e.stomp ? 55 : 25, e.stomp ? 6 : 4, r.st.vx, r.st.vz); app.input.rumble(Math.min(1, 0.3 + e.impact / 14), 0.4, 160); if (e.stomp) app.hud.flash('STOMPED'); break;
       case 'crash': app.input.rumble(1, 1, 400); app.hud.flash('WIPEOUT', true); app.particles.burst(r.st.x, r.st.y, r.st.z, 60, 6, r.st.vx, r.st.vz); break;

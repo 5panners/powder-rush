@@ -48,7 +48,25 @@ export class Audio {
     this.musicFilter.frequency.setTargetAtTime(air ? 900 : 18000, t, air ? 0.15 : 0.3);
   }
 
-  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); }
+  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); this.drone(0); }
+
+  // the quadcopter's whine: two slightly detuned motor tones, `near` 0..1, `pan` -1..1, `effort` 0..1
+  drone(near, pan = 0, effort = 0) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime;
+    if (!this.quad) {
+      if (near <= 0) return;
+      const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1400;
+      const g = c.createGain(); g.gain.value = 0;
+      const p = c.createStereoPanner();
+      const oscs = [172, 179, 345].map((hz) => { const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz; o.connect(f); o.start(); return { o, hz }; });
+      f.connect(g); g.connect(p); p.connect(this.sfx);
+      this.quad = { g, p, oscs };
+    }
+    this.quad.g.gain.setTargetAtTime(near * 0.045, t, 0.12);
+    this.quad.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
+    for (const q of this.quad.oscs) q.o.frequency.setTargetAtTime(q.hz * (1 + effort * 0.35), t, 0.2);
+  }
 
   hit(freq, dur, vol, type = 'sine', sweep = 0) {
     if (!this.ctx) return;

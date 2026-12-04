@@ -13,6 +13,8 @@ import { SkySystem } from './world/sky.js';
 import { Props } from './world/props.js';
 import { RiderModel } from './rider/model.js';
 import { Trails } from './fx/trails.js';
+import { Badges, ALL as ALL_BADGES } from './game/badges.js';
+import { Drone } from './world/drone.js';
 import { Particles } from './fx/particles.js';
 import { SunRaysPass } from './fx/sunrays.js';
 import { Input } from './input.js';
@@ -144,6 +146,7 @@ class App {
     this.hud = new Hud(this); this.hud.units = this.profile.units; this.hud.minimal = this.profile.hud === 'minimal';
     this.chase = new ChaseCam(this.camera); this.chase.mode = this.profile.cam || 0;
     this.trails = new Trails(this.scene);
+    this.drone = new Drone(this.scene);
     this.world = null; this.race = null; this.net = null; this.paused = false;
     this.time = 0; this.frameAvg = 16; this.dynScale = 1;
     // HDR targets with 4x MSAA: the composer would otherwise lose the canvas's antialiasing
@@ -244,6 +247,7 @@ class App {
       const a = b.dataset.act;
       if (a === 'back') { this.saveProfile(); this.show(this.backTo || 'title'); this.backTo = null; this.updateProfileLine(); }
       else if (a === 'riders') { this.backTo = 'title'; this.show('riders'); }
+      else if (a === 'badges') { this.backTo = 'title'; this.showBadges(); }
       else if (a === 'settings') { this.backTo = this.race ? 'pause' : 'title'; this.show('settings'); }
       else if (a === 'quick') this.quickPlay();
       else if (a === 'private') this.show('join');
@@ -307,6 +311,7 @@ class App {
     $('resNext').onclick = () => { if (this.race?.role === 'offline') this.startOffline(this.lastOffline); else { this.endRace(); this.showLobby(); } };
     this.refreshCards();
     this.updateProfileLine();
+    this.badges = new Badges(); this.updateBadgeCount();
     const params = new URLSearchParams(location.search);
     if (params.get('room')) this.pendingJoin = params.get('room').toUpperCase();
   }
@@ -316,6 +321,20 @@ class App {
     document.querySelectorAll('[data-board]').forEach((c) => c.classList.toggle('sel', c.dataset.board === this.profile.board));
     document.querySelectorAll('[data-track]').forEach((c) => c.classList.toggle('sel', c.dataset.track === this.setupTrack));
   }
+  showBadges() {
+    this.badges.render($('badgeBox'));
+    $('badgeTotal').textContent = `${this.badges.count} of ${ALL_BADGES.length}`;
+    this.show('badges');
+  }
+
+  // count a trick the player landed and announce any badge it unlocks
+  earnBadges(name) {
+    const fresh = this.badges.record(name);
+    fresh.forEach((b, i) => setTimeout(() => { this.hud.popup(`★ ${b.name}`, 'New badge'); this.audio.event({ type: 'checkpoint' }); }, 500 + i * 350));
+    if (fresh.length) this.updateBadgeCount();
+  }
+  updateBadgeCount() { $('badgeCount').textContent = `${this.badges.count} of ${ALL_BADGES.length}`; }
+
   updateProfileLine() {
     const r = RIDERS.find((x) => x.id === this.profile.rider), b = BOARDS.find((x) => x.id === this.profile.board);
     $('profileLine').textContent = `${this.profile.name} · riding ${r?.name} on the ${b?.name}`;
@@ -577,6 +596,16 @@ class App {
       else this.chase.flyover(dt, this.world.track, this.time, null);
       this.props.update(dt, this.time, 0, this.camera);
       if (this.screen === 'lobby') this.lobbyInfo?.();
+    }
+    // the camera drone goes with the race; its whine fades with distance
+    if (!race) { this.drone.hide(); this.audio.drone(0); }
+    else if (this.paused) this.audio.drone(0);
+    else {
+      this.drone.update(dt, race);
+      const v = this._dv || (this._dv = new THREE.Vector3()), side = this._ds || (this._ds = new THREE.Vector3());
+      v.subVectors(this.drone.root.position, this.camera.position);
+      const far = v.length(), near = this.drone.root.visible ? Math.max(0, 1 - far / 60) ** 1.5 : 0;
+      this.audio.drone(near, v.dot(side.setFromMatrixColumn(this.camera.matrixWorld, 0)) / Math.max(1, far) * 0.8, this.drone.effort);
     }
     // world systems
     const focus = race?.local ? race.local.st : this.preview ? this.previewSt : { x: this.camera.position.x, y: this.camera.position.y - 20, z: this.camera.position.z };
