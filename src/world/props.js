@@ -300,7 +300,7 @@ export class Props {
     }
     im.count = c; im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere();
     this.group.add(im);
-    const rough = new THREE.IcosahedronGeometry(1, 0); rough.scale(1.1, 0.72, 1);
+    const rough = new THREE.IcosahedronGeometry(1, 1); rough.scale(1.1, 0.72, 1);
     this.proxies.push({ mesh: im, geometry: rough, material: new THREE.MeshStandardMaterial() });
   }
 

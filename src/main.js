@@ -14,6 +14,7 @@ import { Props } from './world/props.js';
 import { RiderModel } from './rider/model.js';
 import { Trails } from './fx/trails.js';
 import { Particles } from './fx/particles.js';
+import { SunRaysPass } from './fx/sunrays.js';
 import { Input } from './input.js';
 import { Audio } from './audio.js';
 import { Hud } from './ui/hud.js';
@@ -25,7 +26,7 @@ import { mulberry32, fmtTime, ordinal, makeNoise2D, smoothstep } from './util/ma
 const $ = (id) => document.getElementById(id);
 const QUALITY = {
   ultra: { pr: 2, msaa: 4, shadow: 4096, bloom: true, particles: 1, lod: 1.3 },
-  high: { pr: 1.5, pixels: 2.4e6, msaa: 2, shadow: 2048, bloom: true, particles: 1, lod: 1 },
+  high: { pr: 1.5, pixels: 2.1e6, msaa: 2, shadow: 2048, bloom: true, particles: 1, lod: 1 },
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
@@ -53,9 +54,10 @@ class MSAARenderPass extends Pass {
 // saturation, a soft vignette, and fine grain that hides banding in the sky gradients.
 const GRADE = {
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uNight: { value: 0 }, uAspect: { value: 1.6 },
-    uSunUV: { value: new THREE.Vector2(0.5, 0.5) }, uSunAmt: { value: 0 }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uSpeed: { value: 0 } },
+    uSunUV: { value: new THREE.Vector2(0.5, 0.5) }, uSunAmt: { value: 0 }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uSpeed: { value: 0 },
+    tRays: { value: null }, uRays: { value: 0 }, uRayCol: { value: new THREE.Color(1, 1, 1) } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uNight, uAspect, uSunAmt, uSpeed; uniform vec2 uSunUV; uniform vec3 uSunCol; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uNight, uAspect, uSunAmt, uSpeed; uniform vec2 uSunUV; uniform vec3 uSunCol; uniform sampler2D tRays; uniform float uRays; uniform vec3 uRayCol; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
     void main(){
@@ -69,6 +71,11 @@ const GRADE = {
         c.rgb = mix(c.rgb, acc / 7.0, e);
         c.r = mix(c.r, texture2D(tDiffuse, vUv + dir * 0.006 * e).r, 0.6 * e);
         c.b = mix(c.b, texture2D(tDiffuse, vUv - dir * 0.006 * e).b, 0.6 * e);
+      }
+      // sun shafts: light added where it streams past ridges, trees and riders
+      if (uRays > 0.004) {
+        float r = texture2D(tRays, vUv).r;
+        c.rgb += uRayCol * r * uRays * (1.0 - 0.45 * smoothstep(0.6, 2.5, lum(c.rgb)));
       }
       // sun glare: glow, a soft horizontal streak and ghosts, only while the sun disc is actually visible
       if (uSunAmt > 0.01) {
@@ -94,7 +101,7 @@ const GRADE = {
       vec2 q = (vUv - 0.5) * vec2(uAspect, 1.0);
       c.rgb *= 1.0 - (0.22 + uNight * 0.12) * smoothstep(0.25, 1.05, dot(q, q) * 1.6);
       c.rgb += (h(vUv * 911.0 + fract(uTime) * 37.0) - 0.5) * 0.012 * (0.3 + t);
-      gl_FragColor = c;
+      gl_FragColor = vec4(c.rgb, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,
@@ -144,11 +151,14 @@ class App {
     this.composer = new EffectComposer(this.renderer, rt);
     this.scenePass = new MSAARenderPass(this.scene, this.camera);
     this.composer.addPass(this.scenePass);
+    this.rays = new SunRaysPass();
+    this.composer.addPass(this.rays);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.55, 2.4);
-    { const set = this.bloom.setSize.bind(this.bloom); this.bloom.setSize = (w, h) => set(Math.max(1, w >> 1), Math.max(1, h >> 1)); } // soft glow doesn't need full resolution
+    { const set = this.bloom.setSize.bind(this.bloom); this.bloom.setSize = (w, h) => set(Math.max(1, Math.round(w * 0.36)), Math.max(1, Math.round(h * 0.36))); } // soft glow doesn't need full resolution
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(GRADE);
     this.composer.addPass(this.grade);
+    this.grade.uniforms.tRays.value = this.rays.texture;
     this.applyQuality();
     addEventListener('resize', () => this.resize());
     this.resize();
@@ -588,6 +598,20 @@ class App {
     u.uSunUV.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
     u.uSunAmt.value = inView * this.sky.uniforms.uSunVis.value * (1 - this.sky.night) * (this.q.bloom ? 1 : 0);
     u.uSunCol.value.copy(this.sky.sun.color).multiplyScalar(0.6);
+    // shafts follow whatever is lighting the scene (sun, or faintly the moon) and carry on while it is just off screen
+    const ld = this.sky.lightDir, ahead = this.camera.getWorldDirection(this._camDir || (this._camDir = new THREE.Vector3())).dot(ld);
+    p.copy(this.camera.position).addScaledVector(ld, 1000).project(this.camera);
+    const off = Math.max(Math.abs(p.x), Math.abs(p.y) * 0.8);
+    const reach = ahead > 0.1 ? smoothstep(0.1, 0.5, ahead) * (1 - smoothstep(1.2, 2.4, off)) : 0;
+    const night = this.sky.night, overcast = 1 - Math.min(1, Math.max(0, this.weather.cloud - 0.4) / 0.6) * 0.85;
+    const amount = reach * overcast * (night > 0.5 ? 0.22 : (0.3 + 0.55 * this.sky.lowSun) * this.sky.uniforms.uSunVis.value) * (this.q.bloom ? 1 : 0);
+    this.rays.amount = amount;
+    u.uRays.value = amount;
+    if (amount > 0.004) {
+      this.rays.sun.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+      this.rays.maskMat.uniforms.uTime.value = this.time;
+      u.uRayCol.value.copy(this.sky.sun.color).multiplyScalar(night > 0.5 ? 0.7 : 1.15);
+    }
     const st = this.race && !this.paused ? this.race.local?.st : null;
     let target = 0;
     if (st) target = Math.min(1, smoothstep(24, 40, st.speed) * 0.45 + (st.boosting ? 0.35 : 0) + (st.superT > 0 ? 0.3 : 0));

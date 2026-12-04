@@ -19,12 +19,25 @@ const KEYS = [
   { h: 24.0, zen: 0x02060f, hor: 0x0b1830, sun: 0x9fb4e0, si: 0.55, sky: 0x2e4a7c, gnd: 0x0b1222, ai: 0.62, fog: 0x0c1628, exp: 1.25 },
 ];
 
+import { MIST } from './atmosphere.js';
+
+// where the sun stands by hour: kept low and out over the course at dawn and dusk, so it shines back through the mist
+const SUN_PATH = [[0, -0.9, 0.3], [5.2, -0.12, -0.42], [6.6, 0.16, -0.12], [8.2, 0.34, -0.5], [11, 0.6, 0.62], [12, 0.8, 0.75], [15.5, 0.52, 0.85], [17.3, 0.17, 0.3], [18.6, 0.075, 0.22], [19.6, -0.12, 0.3], [24, -0.9, 0.3]]; // hour, elevation, azimuth
+// mist density by hour
+const MIST_BY_HOUR = [[0, 0.0014], [5.2, 0.002], [6.6, 0.0027], [8.2, 0.0016], [11.5, 0.00055], [15.5, 0.0007], [17.3, 0.0017], [18.6, 0.002], [21, 0.0013], [24, 0.0014]];
+const along = (table, h, col) => {
+  let i = 0; while (i < table.length - 2 && h > table[i + 1][0]) i++;
+  const a = table[i], b = table[i + 1];
+  return a[col] + (b[col] - a[col]) * Math.min(1, Math.max(0, (h - a[0]) / (b[0] - a[0] || 1)));
+};
+
 const VERT = `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`;
 const FRAG = `
 precision highp float;
 varying vec3 vDir;
 uniform vec3 uSunDir, uMoonDir, uZen, uHor, uSunCol, uGround, uCloudLit, uCloudShade;
 uniform float uSunVis, uNight, uAurora, uTime, uCloud; uniform vec2 uAurDir;
+uniform vec3 uFogCol; uniform vec4 uMistA, uMistB; uniform float uHaze;
 float h31(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
 float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
@@ -58,6 +71,7 @@ void main(){
     col += vec3(0.92, 0.94, 1.0) * disk * 6.0 * crater * uNight;
     col += vec3(0.55, 0.62, 0.85) * (pow(max(mm, 0.), 90.) * 0.35 + pow(max(mm,0.), 8.) * 0.05) * uNight;
   }
+  float cover = 0.0; // how much of the sun's light this part of the sky holds back
   // clouds on a high plane
   if (y > 0.0 && uCloud > 0.01) {
     vec2 p = v.xz / (y + 0.06) * 1.4 + vec2(uTime * 0.012, uTime * 0.004);
@@ -67,6 +81,7 @@ void main(){
     vec3 cc = mix(uCloudShade, uCloudLit, lit * (0.6 + 0.4 * (1.0 - fbm(p * 1.3 + 4.0))));
     cc += uSunCol * pow(max(mu, 0.), 10.) * 0.6 * uSunVis;
     col = mix(col, cc, cov * smoothstep(0.0, 0.1, y) * 0.92);
+    cover = cov * smoothstep(0.0, 0.1, y) * 0.75;
   }
   // high cirrus: thin, wind-stretched wisps that catch the sun even in clear weather
   if (y > 0.0) {
@@ -97,7 +112,13 @@ void main(){
     col += acc * 0.26 * aim * uAurora * smoothstep(0.0, 0.22, y) * (0.3 + 0.7 * uNight);
   }
   col = mix(col, uGround, smoothstep(0.0, -0.12, y));
-  gl_FragColor = vec4(col, 1.0);
+  // mist lying along the horizon, glowing toward the sun like the mist in front of the mountains
+  {
+    float m2 = max(mu, 0.0); m2 *= m2; float m6 = m2 * m2 * m2;
+    vec3 hz = mix(uFogCol, uMistB.rgb, clamp(m6 * uMistA.w, 0.0, 0.9)) + uMistB.rgb * (m6 * m6 * m6 * m6 * uMistA.w * 0.5);
+    col = mix(col, hz, exp(-abs(y + 0.02) * 11.0) * uHaze);
+  }
+  gl_FragColor = vec4(col, cover); // alpha is the sun-shaft mask: 0 open sky
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -111,10 +132,12 @@ export class SkySystem {
       uZen: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() },
       uGround: { value: new THREE.Color() }, uCloudLit: { value: new THREE.Color() }, uCloudShade: { value: new THREE.Color() },
       uSunVis: { value: 1 }, uNight: { value: 0 }, uAurora: { value: 0 }, uTime: { value: 0 }, uCloud: { value: 0.3 }, uAurDir: { value: new THREE.Vector2(0, 1) },
+      uFogCol: { value: new THREE.Color() }, uMistA: { value: MIST.a }, uMistB: { value: MIST.b }, uHaze: { value: 0 },
     };
     const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false });
     this.dome = new THREE.Mesh(new THREE.SphereGeometry(9000, 48, 24), mat);
-    this.dome.renderOrder = 100;   // after the scenery (it sits at the far plane), so hidden sky is never shaded this.dome.frustumCulled = false;
+    this.dome.renderOrder = 100;   // after the scenery (it sits at the far plane), so hidden sky is never shaded
+    this.dome.frustumCulled = false;
     scene.add(this.dome);
 
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
@@ -152,11 +175,12 @@ export class SkySystem {
   apply(force = false) {
     const h = ((this.hour % 24) + 24) % 24;
     const k = this.key(h);
-    const el = 0.95 * Math.sin(((h - 6) / 12) * Math.PI);
-    const az = ((h - 12) / 12) * Math.PI + 0.9;
+    const el = along(SUN_PATH, h, 1);
+    const az = along(SUN_PATH, h, 2);
     const sunDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
     const mel = Math.max(0.35, -el * 0.75 + 0.2);
-    const moonDir = new THREE.Vector3(-Math.sin(az + 0.6) * Math.cos(mel), Math.sin(mel), -Math.cos(az + 0.6) * Math.cos(mel)).normalize();
+    const maz = ((h - 12) / 12) * Math.PI + 0.9; // the moon keeps its own course
+    const moonDir = new THREE.Vector3(-Math.sin(maz + 0.6) * Math.cos(mel), Math.sin(mel), -Math.cos(maz + 0.6) * Math.cos(mel)).normalize();
     const night = smoothstep(0.02, -0.16, el);
     this.night = night;
     const w = this.weather, overcast = clamp(w.cloud - 0.4, 0, 1) / 0.6;
@@ -182,6 +206,14 @@ export class SkySystem {
     this.fog.density = Math.min(0.0035, 0.000085 * Math.pow(w.fog, 2.4));
     u.uHor.value.lerp(this.fog.color, overcast * 0.75);
     this.exposure = k.exp * (1 + night * 0.18);
+    // scattering: strong warm glow round a low sun, a faint one round a high sun or the moon
+    const lowSun = 1 - smoothstep(0.12, 0.6, el), clear = 1 - overcast * 0.85;
+    MIST.a.set([this.lightDir.x, this.lightDir.y, this.lightDir.z, (useMoon ? 0.25 : 0.3 + 0.55 * lowSun) * clear]);
+    const glow = useMoon ? new THREE.Color(0x4c6396).multiplyScalar(0.5) : k.sun.clone().lerp(k.hor, 0.25).multiplyScalar(1.05 + 0.4 * lowSun);
+    MIST.b.set([glow.r, glow.g, glow.b, along(MIST_BY_HOUR, h, 1) * (w.fog > 1 ? 0.7 : 1)]);
+    u.uFogCol.value.copy(this.fog.color);
+    u.uHaze.value = (0.45 + 0.4 * lowSun) * (1 - night * 0.65);
+    this.lowSun = lowSun;
     this.shared.uSunColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity * 0.5);
     if (force || Math.abs(h - this.lastEnvHour) > 0.25) this.updateEnv(h);
   }
@@ -205,6 +237,10 @@ export class SkySystem {
     this.uniforms.uTime.value += dt;
     if (this.cycle) { this.hour = (this.hour + (dt * 24) / 1200) % 24; this.apply(); }
     this.dome.position.copy(camera.position);
+    // the mist's top sits a little under the rider, so valleys ahead fill with it and the course stays clear
+    const top = focus.y - 24;
+    MIST.c[0] = Math.abs(top - MIST.c[0]) > 60 || !dt ? top : MIST.c[0] + (top - MIST.c[0]) * Math.min(1, dt * 2);
+    MIST.c[1] = this.uniforms.uTime.value;
     const L = this.lightDir;
     const sd = 250 + (this.shadowDist || 60) * 1.5;
     this.sun.position.set(focus.x + L.x * sd, focus.y + L.y * sd, focus.z + L.z * sd);

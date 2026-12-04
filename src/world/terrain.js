@@ -39,13 +39,14 @@ float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
 // band-limited fbm: each octave fades out once it gets finer than a pixel, so distant rock doesn't shimmer
 float fbmF(vec2 p, float oct, float fw){ float a = 0.5, s = 0.0, f = 1.0;
-  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); if (k <= 0.0) { s += a * (1.0 - exp2(float(i) - oct)); break; } s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
 // rock values are worked out once per pixel (in the colour step) and reused by the bump and glint steps
 float gRk = 0.0, gRockH = 0.0;
 float fbm4(vec2 p, float oct){ float fw = length(fwidth(p)); float a = 0.5, s = 0.0, f = 1.0;
-  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
-// rock is projected onto the plane it faces, so cliffs get detail instead of stretched streaks
-vec2 rockUV(){ vec2 t = normalize(vec2(-vWN.z, vWN.x) + 1e-4); vec2 wall = vec2(dot(vWPos.xz, t), vWPos.y); return mix(wall, vWPos.xz, smoothstep(0.75, 0.95, vWN.y)); }
+  for (int i = 0; i < 5; i++) { if (float(i) >= oct) break; float k = 1.0 - smoothstep(0.2, 0.5, fw * f); if (k <= 0.0) { s += a * (1.0 - exp2(float(i) - oct)); break; } s += a * mix(0.5, vnoise(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+// rock is projected along whichever fixed axis it mostly faces, so cliffs get detail instead of stretched streaks
+// (never along the normal itself: that swirls big world coordinates into contour lines)
+vec2 rockUV(){ if (vWN.y > 0.82) return vWPos.xz; return abs(vWN.x) > abs(vWN.z) ? vWPos.zy : vWPos.xy; }
 // carved lines left by earlier riders: several overlapping S-turns down the piste (x = across, y = down the run)
 float carveLines(vec2 q, float fw){ float g = 0.0;
   for (int i = 0; i < 4; i++) { float f = float(i);
@@ -107,6 +108,8 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float fd){
   float sss = (1.0 - abs(facing)) * 0.5 + max(-facing, 0.0) * 0.5;
   reflectedLight.indirectDiffuse += diffuseColor.rgb * uSunColor * vec3(0.32, 0.55, 0.95) * 0.06 * sss;
   reflectedLight.indirectDiffuse *= vec3(0.94, 0.99, 1.08);
+  // a low sun grazing the piste would otherwise burn a white hole into it
+  reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(0.14 + vTrk.z * 0.9));
   // broad cloud shadows drifting across the mountain
   vec2 cp = vWPos.xz * 0.0045 + vec2(uTime * 0.016, uTime * 0.009);
   float cloud = smoothstep(0.52, 0.76, vnoise(cp) * 0.65 + vnoise(cp * 2.7) * 0.35);
@@ -140,7 +143,7 @@ if (length(vViewPosition) < 140.0) {   // glints have faded out beyond this
   totalEmissiveRadiance += min(uSunColor * gl * 9.0, vec3(3.0)) * fade * (1.0 - vTrk.z * 0.5) * (1.0 - gRk);
 }`);
   };
-  mat.customProgramCacheKey = () => 'snow-v7';
+  mat.customProgramCacheKey = () => 'snow-v10';
 }
 
 export class Terrain {
@@ -288,8 +291,8 @@ varying vec3 vPW; varying vec3 vPN;
 float ph(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
 float pn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(ph(i),ph(i+vec2(1,0)),f.x), mix(ph(i+vec2(0,1)),ph(i+vec2(1,1)),f.x), f.y); }
 float pf(vec2 p){ float fw = length(fwidth(p)); float a = 0.5, s = 0.0, f = 1.0;
-  for (int i = 0; i < 5; i++) { s += a * mix(0.5, pn(p), 1.0 - smoothstep(0.2, 0.5, fw * f)); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
-vec2 puv(){ vec2 t = normalize(vec2(-vPN.z, vPN.x) + 1e-4); return mix(vec2(dot(vPW.xz, t), vPW.y), vPW.xz, smoothstep(0.75, 0.95, vPN.y)); }
+  for (int i = 0; i < 5; i++) { float k = 1.0 - smoothstep(0.2, 0.5, fw * f); if (k <= 0.0) { s += a * (1.0 - exp2(float(i) - 5.0)); break; } s += a * mix(0.5, pn(p), k); p = p * 2.07 + vec2(13.7, 7.3); f *= 2.07; a *= 0.5; } return s; }
+vec2 puv(){ if (vPN.y > 0.85) return vPW.xz; return abs(vPN.x) > abs(vPN.z) ? vPW.zy : vPW.xy; }
 vec3 pBump(vec3 sp, vec3 sn, vec2 dh){ vec3 sx = dFdx(sp), sy = dFdy(sp), r1 = cross(sy, sn), r2 = cross(sn, sx); float det = dot(sx, r1); return normalize(abs(det) * sn - sign(det) * (dh.x * r1 + dh.y * r2)); }
 `)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -309,7 +312,7 @@ vec3 pBump(vec3 sp, vec3 sn, vec2 dh){ vec3 sx = dFdx(sp), sy = dFdy(sp), r1 = c
   normal = pBump(-vViewPosition, normal, vec2(dFdx(hb), dFdy(hb)));
 }`);
   };
-  mat.customProgramCacheKey = () => 'peaks-v1';
+  mat.customProgramCacheKey = () => 'peaks-v3';
   return mat;
 }
 
@@ -320,6 +323,7 @@ export function buildPeaks(track, noise, rand) {
   const span = Math.max(track.nx, track.nz) * track.cell;
   const baseY = track.yc(track.L) - 200;
   const count = 34;
+  const refs = [0.1, 0.4, 0.7, 0.95].map((f) => ({ ...track.pointSD(track.L * f, 0), y: track.yc(track.L * f) }));
   const minGround = (x, z, r) => {
     const i0 = Math.max(0, Math.floor((x - r - track.x0) / track.cell)), i1 = Math.min(track.nx - 1, Math.ceil((x + r - track.x0) / track.cell));
     const j0 = Math.max(0, Math.floor((z - r - track.z0) / track.cell)), j1 = Math.min(track.nz - 1, Math.ceil((z + r - track.z0) / track.cell));
@@ -356,6 +360,12 @@ export function buildPeaks(track, noise, rand) {
       const ex = clamp(wx, x0, x1), ez = clamp(wz, z0, z1);
       const out = Math.hypot(wx - ex, wz - ez);
       if (out < 2000) y = Math.min(y, minGround(ex, ez, spacing) - 40 + out * 0.75 - py);
+      // a broad gap down-valley, where the low sun hangs: seen from anywhere along the course, ridges there stay under its line
+      for (const r of refs) {
+        const gdx = wx - r.x, gdz = wz - r.z, gap = smoothstep(1.05, 0.55, Math.abs(Math.atan2(gdx, gdz) + 0.03));
+        const cap = r.y + Math.hypot(gdx, gdz) * (0.035 + 0.05 * rid);
+        if (gap > 0 && y + py > cap) y += (cap - py - y) * gap;
+      }
       p.setY(k, y);
     }
     g.computeVertexNormals();

@@ -12,6 +12,7 @@ void main(){
   gl_PointSize = min(aSize * uScale / max(0.5, -mv.z), uScale * 0.06);
   vAlpha = aAlpha * smoothstep(0.8, 2.9, -mv.z); vColor = aColor; // never blot out the lens
   vHard = 1.0 - smoothstep(0.1, 0.22, aSize); // small grains are crisp, big puffs are soft mist
+  gl_PointSize *= mix(1.0, 0.62, vHard);       // fine enough to read as snow, not as beads
 }`;
 const FS = `
 varying float vAlpha; varying vec3 vColor; varying float vHard;
@@ -21,8 +22,8 @@ void main(){
   if (r > 0.5) discard;
   // grains are crisp; mist is a faint, ragged puff, never a ball
   float ang = atan(c.y, c.x);
-  float ragged = r * (1.0 + 0.22 * sin(ang * 5.0 + vColor.r * 40.0) + 0.14 * sin(ang * 9.0 + 2.0));
-  float soft = mix(pow(smoothstep(0.52, 0.0, ragged), 2.0) * 0.8, smoothstep(0.5, 0.32, r), vHard);
+  float ragged = r * (1.0 + 0.22 * sin(ang * 5.0 + vColor.r * 40.0 + gl_PointCoord.x * 3.0) + 0.14 * sin(ang * 9.0 + 2.0));
+  float soft = mix(pow(smoothstep(0.52, 0.0, ragged), 2.0) * 0.8, smoothstep(0.5, 0.2, ragged) * 0.92, vHard);
   float shade = mix(0.8 + 0.35 * (0.5 - c.y), 0.9 + 0.5 * (0.3 - c.y - c.x * 0.3), vHard);
   vec3 tint = mix(vec3(0.74, 0.83, 0.98), vec3(1.0), smoothstep(-0.3, 0.25, -c.y));
   gl_FragColor = vec4(vColor * mix(vec3(1.0), tint * shade, vHard) * uLight * mix(0.97, 1.0, vHard), vAlpha * soft);
@@ -146,7 +147,7 @@ export class Particles {
     }
     if (st.boosting) {
       const n = Math.ceil(dt * (st.superT > 0 ? 160 : 70) * this.q);
-      for (let i = 0; i < n; i++) this.glow.spawn(st.x + (rnd() - 0.5) * 0.5, st.y + 0.3 + rnd() * 0.9, st.z + (rnd() - 0.5) * 0.5, -st.vx * 0.15 + (rnd() - 0.5) * 2, rnd() * 1.5, -st.vz * 0.15 + (rnd() - 0.5) * 2, 0.45 + rnd() * 0.3, 0.12, -0.08, 0.9, color.r * 1.6, color.g * 1.6, color.b * 1.6, 2, -0.5);
+      for (let i = 0; i < n; i++) this.glow.spawn(st.x + (rnd() - 0.5) * 0.5, st.y + 0.3 + rnd() * 0.9, st.z + (rnd() - 0.5) * 0.5, -st.vx * 0.15 + (rnd() - 0.5) * 2, rnd() * 1.5, -st.vz * 0.15 + (rnd() - 0.5) * 2, 0.35 + rnd() * 0.25, 0.065, -0.04, 0.75, color.r * 1.6, color.g * 1.6, color.b * 1.6, 2, -0.5);
     }
     if (st.mode === 'rail' && rnd() < 0.7) this.glow.spawn(st.x, st.y, st.z, (rnd() - 0.5) * 3, rnd() * 3, (rnd() - 0.5) * 3, 0.3, 0.06, 0, 1, 0.8, 0.95, 1.4, 1, 9);
   }
