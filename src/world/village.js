@@ -220,6 +220,7 @@ export class Village {
   build() {
     const t = this.t, rand = this.rand, L = t.L;
     const at = (s, side, off) => [s, side * (t.widthAt(s) + off)];
+    if (t.canyon) return this.finishVillage();   // no room for resort life between the walls
     // start area
     this.cafe(-6, -1, 9);
     this.place(stall(0), ...at(-20, 1, 8), { keep: 4, hit: 2 });
@@ -247,11 +248,16 @@ export class Village {
       else this.place(groomer(this.lampMat), ...at(s, side, 9), { turn: 1.4 + rand() * 0.5, keep: 5, hit: 2.6, sink: 0.12 });
     }
 
-    // finish village: stalls, terraces, benches and lamps round the arena
+    this.finishVillage();
+  }
+
+  // stalls, terraces, benches and lamps round the arena
+  finishVillage() {
+    const t = this.t, rand = this.rand, L = t.L;
     for (const side of [-1, 1]) {
       for (let i = 0; i < 4; i++) { const s = L + 48 + i * 13; this.place(stall(i + (side > 0 ? 1 : 0)), s, side * t.widthAt(s) * 0.86, { keep: 3, hit: 2 }); }
       for (let i = 0; i < 6; i++) { const s = L + 52 + i * 11; this.place(i % 3 === 0 ? skiRack(rand) : i % 3 === 1 ? bench() : picnicTable(i), s, side * t.widthAt(s) * 0.68, { turn: (rand() - 0.5) * 0.5, keep: 2, hit: 0.9 }); }
-      for (let s = L - 20; s < L + 150; s += 24) this.place(lampPost(this.lampMat), s, side * (t.widthAt(s) * 0.96), { keep: 1 });
+      for (let s = t.canyon ? L + 4 : L - 20; s < L + 150; s += 24) this.place(lampPost(this.lampMat), s, side * (t.widthAt(s) * 0.96), { keep: 1 });
       this.place(snowman(rand), L + 112, side * t.widthAt(L + 112) * 0.55, { keep: 1.2, hit: 0.5 });
     }
   }

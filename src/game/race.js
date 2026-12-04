@@ -6,6 +6,7 @@ import { RIDERS, BOARDS, PHYS, boardMods } from '../config.js';
 import { createRider, stepRider, respawn } from '../rider/physics.js';
 import { RiderModel } from '../rider/model.js';
 import { Bot } from '../rider/bot.js';
+import { VEHICLES, vehicleD } from '../world/traffic.js';
 import { clamp, lerp, wrapAngle, mulberry32 } from '../util/math.js';
 
 const DT = 1 / 120;
@@ -23,14 +24,14 @@ export function makeStats(riderId, boardId) {
 function pack(st) {
   const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
   const flags = (st.boosting ? 1 : 0) | (st.switch ? 2 : 0) | (st.tuck ? 4 : 0) | (st.superT > 0 ? 8 : 0) | (st.respawned ? 16 : 0)
-    | (st.tweaking ? 32 : 0) | (st.sigPose ? 64 : 0) | (st.press > 0 ? 128 : 0) | (st.press < 0 ? 256 : 0) | (st.finished ? 512 : 0);
+    | (st.tweaking ? 32 : 0) | (st.sigPose ? 64 : 0) | (st.press > 0 ? 128 : 0) | (st.press < 0 ? 256 : 0) | (st.finished ? 512 : 0) | (st.carve > 0.5 ? 1024 : 0);
   return [r2(st.x), r2(st.y), r2(st.z), r2(st.vx), r2(st.vy), r2(st.vz), r3(st.yaw), r3(st.pitch), r3(st.roll), r2(st.edge), r2(st.crouch),
     MODES.indexOf(st.mode), st.grab, flags, r2(st.s), r2(st.d), st.score | 0, Math.round(st.boost), r2(st.spinVel || 0), r2(st.nx), r2(st.ny), r2(st.nz)];
 }
 function unpackInto(st, a) {
   st.x = a[0]; st.y = a[1]; st.z = a[2]; st.vx = a[3]; st.vy = a[4]; st.vz = a[5]; st.yaw = a[6]; st.pitch = a[7]; st.roll = a[8]; st.edge = a[9]; st.crouch = a[10];
   st.mode = MODES[a[11]] || 'ground'; st.grab = a[12]; st.boosting = !!(a[13] & 1); st.switch = !!(a[13] & 2); st.tuck = !!(a[13] & 4); st.superT = a[13] & 8 ? 1 : 0;
-  st.tweaking = !!(a[13] & 32); st.sigPose = !!(a[13] & 64); st.press = a[13] & 128 ? 1 : a[13] & 256 ? -1 : 0; st.finished = !!(a[13] & 512);
+  st.tweaking = !!(a[13] & 32); st.sigPose = !!(a[13] & 64); st.press = a[13] & 128 ? 1 : a[13] & 256 ? -1 : 0; st.finished = !!(a[13] & 512); st.carve = a[13] & 1024 ? 1 : 0;
   st.s = a[14]; st.d = a[15]; st.score = a[16]; st.boost = a[17]; st.spinVel = a[18]; st.nx = a[19]; st.ny = a[20]; st.nz = a[21];
   st.speed = Math.hypot(st.vx, st.vy, st.vz);
 }
@@ -111,6 +112,7 @@ export class Race {
     const others = this.riders.map((r) => r.st);
     while (this.acc >= DT) {
       this.acc -= DT;
+      this.world.time = rt - this.acc;     // the clock the road traffic runs on
       for (const r of this.riders) {
         if (!r.simulated) continue;
         const input = r.isLocal && !r.bot ? inp : r.bot ? r.bot.think(r.st, this.world, DT) : null;
@@ -118,6 +120,18 @@ export class Race {
         this.world.others = others.filter((o) => o !== r.st);
         r.st.finished = r.finished && this.mode !== 'free';
         stepRider(r.st, input, this.world, DT);
+      }
+    }
+    // horns while you come down on the road and cross it: one vehicle at a time, picked at random from
+    // those out of the tunnels, never two together
+    const road = this.track.road, me = this.local?.st;
+    if (road && me && this.phase === 'race' && me.mode !== 'crash' && me.s > road.s - 55 && me.s < road.s + road.half && rt >= (this.hornFree || 0)) {
+      const out = VEHICLES.filter((v) => Math.abs(vehicleD(v, rt)) < this.track.widthAt(road.s));
+      if (out.length) {
+        const v = out[Math.floor(Math.random() * out.length)], side = vehicleD(v, rt) - me.d;
+        const near = clamp(1 - (road.s - me.s) / 90, 0.7, 1);
+        // positive d is on the left of the screen
+        this.hornFree = rt + this.app.audio.horn(v.kind, -side / 16, near) + 0.2 + Math.random() * 0.6;
       }
     }
     // remote riders: interpolate
@@ -147,7 +161,11 @@ export class Race {
     }
     // models, fx
     for (const r of this.riders) {
+      // the winner of a race gets a celebration; which one follows from their time, so everyone sees the same
+      r.st.celebrate = r.finished && r.place === 1 && this.riders.length > 1 && this.mode !== 'trick' && this.mode !== 'free' ? 1 + (Math.floor((r.finishTime || 0) * 100) % 4) : 0;
       r.model.update(r.st, dt);
+      // confetti as the board comes off
+      if (r.model.celT > 0.9 && !r.partied) { r.partied = true; const rx = Math.cos(r.st.yaw), rz = -Math.sin(r.st.yaw); for (const side of [-1, 1]) this.app.particles.confetti(r.st.x + rx * side * 3, r.st.y + 0.5, r.st.z + rz * side * 3, -side * rx, -side * rz); this.cheer = 1; }
       this.app.particles.rider(r.st, dt, r.color);
       this.app.trails.add(r.id, r.st, 0.3, this.track);
     }
@@ -174,8 +192,9 @@ export class Race {
       case 'crash': app.input.rumble(1, 1, 400); app.hud.flash('WIPEOUT', true); app.particles.burst(r.st.x, r.st.y, r.st.z, 60, 6, r.st.vx, r.st.vz); break;
       case 'super': app.hud.flash('SUPER BOOST'); app.input.rumble(0.6, 0.8, 500); this.kick = 1; break;
       case 'perfect': app.hud.flash('PERFECT POP'); break;
-      case 'pad': app.input.rumble(0.2, 0.6, 200); break;
+      case 'pad': app.input.rumble(0.2, 0.6, 200); app.particles.padBurst(r.st); app.hud.popup('Boost pad', '+15% speed'); break;
       case 'draft': app.hud.popup('Drafting', '+3 boost'); break;
+      case 'carve': if (this.time - (this.carveCalled || -9) > 5) { this.carveCalled = this.time; app.hud.popup('Carving', 'edge locked'); } app.input.rumble(0.05, 0.35, 140); break;
       case 'signature': app.audio.say(r.def.signature + '!', true); break;
       case 'rail-on': app.input.rumble(0.1, 0.5, 120); break;
     }
@@ -229,7 +248,11 @@ export class Race {
   checkEnd() {
     if (this.phase === 'done' || this.mode === 'free') return;
     const all = this.riders.every((r) => r.finished || r.dnf);
-    const cutoff = this.firstFinishT !== null && this.raceTime - this.firstFinishT > 30;
+    // Offline, never pull the results up over a player who is still coming down: the cut-off only runs
+    // once they are home (or have plainly given up). Online, others are waiting, so it stays a cut-off.
+    const waiting = this.role === 'offline' && this.local && !this.local.finished;
+    const since = this.firstFinishT === null ? 0 : this.raceTime - this.firstFinishT;
+    const cutoff = since > (waiting ? 240 : this.role === 'offline' ? 30 : 45);
     if (all || cutoff) {
       for (const r of this.riders) if (!r.finished) { r.dnf = true; }
       this.phase = 'done';
@@ -263,7 +286,8 @@ export class Race {
   }
 
   // ---------------- personal bests and ghost ----------------
-  pbKey() { return `pr.pb.${this.track.def.id}`; }
+  // the canyon was lengthened: times and ghosts from the shorter run do not carry over
+  pbKey() { return `pr.pb.${this.track.def.id}${this.track.canyon ? '.long' : ''}`; }
   loadPB() { try { return JSON.parse(localStorage.getItem(this.pbKey()) || 'null'); } catch { return null; } }
   savePB(r) {
     if (this.mode === 'trick' || this.mode === 'free') return;

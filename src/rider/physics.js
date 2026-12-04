@@ -2,6 +2,8 @@
 // One function steps a rider: stepRider(st, input, world, dt). It pushes gameplay events into st.events.
 import { PHYS } from '../config.js';
 import { clamp, lerp, wrapAngle } from '../util/math.js';
+import { vehicleAt } from '../world/traffic.js';
+import { TUNNEL, nearestBore } from '../world/canyonLayout.js';
 
 export const GRABS = ['Indy', 'Melon', 'Method', 'Stalefish'];
 const GRAB_TWEAKED = ['Tweaked Indy', 'Tail-tweak Melon', 'Laid-out Method', 'Poked Stalefish'];
@@ -11,9 +13,9 @@ export function createRider(world, s, d, stats) {
   const st = {
     x: p.x, y: p.y, z: p.z, vx: Math.sin(p.th) * 0.1, vy: 0, vz: Math.cos(p.th) * 0.1,
     yaw: p.th, pitch: 0, roll: 0, mode: 'ground', switch: false,
-    nx: 0, ny: 1, nz: 0, edge: 0, crouch: 0, charge: 0, jumpHeld: false,
+    nx: 0, ny: 1, nz: 0, edge: 0, carve: 0, carving: false, steerLag: 0, crouch: 0, charge: 0, jumpHeld: false,
     airT: 0, spin: 0, flip: 0, spinVel: 0, flipVel: 0, spinTarget: 0, grabT: 0, grab: -1, grabMax: 0, tweak: 0, sigArmed: false, sigT: 0,
-    boost: 20, boosting: false, superT: 0, crashT: 0, invulnT: 0, combo: 0, comboPts: 0, comboGrace: 0, comboList: [],
+    boost: 20, boosting: false, padLeft: 0, padRate: 0, padT: 0, onPad: false, superT: 0, crashT: 0, invulnT: 0, combo: 0, comboPts: 0, comboGrace: 0, comboList: [],
     score: 0, s, d, surface: 'groomed', rail: null, railDist: 0, pressT: 0, draftT: 0, perfect: false,
     speed: 0, stats, events: [], lastTrick: null, frozen: true, finished: false, takeoffY: 0,
   };
@@ -33,6 +35,7 @@ function award(st, name, pts, mult = true) {
 }
 
 function crash(st, reason) {
+  st.carve = 0; st.carving = false; st.retryRoad = reason === 'truck'; st.padLeft = st.padT = 0;
   st.mode = 'crash'; st.crashT = PHYS.respawnTime; st.rail = null;
   st.boost *= 0.8; st.combo = 0; st.comboPts = 0; st.comboList = []; st.grab = -1;
   st.events.push({ type: 'crash', reason });
@@ -40,10 +43,12 @@ function crash(st, reason) {
 
 export function respawn(st, world) {
   const t = world.track;
-  const s = clamp(st.s - 6, 2, t.L + 200);
-  const d = clamp(st.d, -t.widthAt(s) * 0.6, t.widthAt(s) * 0.6);
+  // knocked down by traffic: back up the hill for another go at the crossing
+  const s = st.retryRoad ? t.road.RETRY : clamp(t.safeRespawn(st.s - 6), 2, t.L + 200);
+  const d = t.safeLane(s, clamp(st.d, -t.widthAt(s) * 0.6, t.widthAt(s) * 0.6));
   const p = t.centreAt(s, d);
-  const sp = Math.max(8, st.speed * 0.6);
+  const sp = st.retryRoad ? 10 : Math.max(8, st.speed * 0.6);
+  st.retryRoad = false;
   st.x = p.x; st.y = p.y + 0.05; st.z = p.z; st.yaw = p.th; st.pitch = 0; st.roll = 0;
   st.vx = Math.sin(p.th) * sp; st.vz = Math.cos(p.th) * sp; st.vy = 0;
   st.mode = 'ground'; st.invulnT = 1.2; st.spin = st.flip = 0; st.airT = 0;
@@ -57,6 +62,7 @@ export function stepRider(st, inp, world, dt) {
   if (st.frozen) { st.vx = st.vy = st.vz = 0; st.crouch = lerp(st.crouch, inp.jump ? 1 : 0.15, 0.1); return; }
   st.invulnT = Math.max(0, st.invulnT - dt);
   st.bumpT = (st.bumpT || 0) - dt;
+  st.padT = Math.max(0, (st.padT || 0) - dt);
   st.superT = Math.max(0, st.superT - dt);
   const speed = Math.hypot(st.vx, st.vy, st.vz);
   st.speed = speed;
@@ -89,6 +95,7 @@ export function stepRider(st, inp, world, dt) {
     st.x += st.vx * dt; st.z += st.vz * dt; st.y += st.vy * dt;
     if (st.y < h) { st.y = h; st.vy = 0; }
     st.roll += dt * 9 * Math.min(1, speed / 10); st.pitch += dt * 5 * Math.min(1, speed / 12);
+    if (t.canyon) canyonHazards(st, t);
     if (st.crashT <= 0) respawn(st, world);
     updateTrackPos(st, t);
     return;
@@ -116,6 +123,9 @@ export function stepRider(st, inp, world, dt) {
       break;
     }
   }
+
+  if (t.canyon) canyonHazards(st, t);
+  if (t.road && st.mode !== 'crash' && st.invulnT <= 0) trafficHazard(st, world);
 
   // trees and rocks
   if (st.invulnT <= 0 && world.treeHit) {
@@ -148,6 +158,76 @@ export function stepRider(st, inp, world, dt) {
   if (Math.abs(st.d) > W + 150 || st.y < t.heightAt(st.x, st.z) - 4 || st.s > t.L + 270) { crash(st, 'bounds'); st.crashT = 0.6; }
 }
 
+function streamLaunch(st, t) {
+  const w = t.stream;
+  if (!w || st.s < w.s0 - 4.5 || st.s > w.s0 - 3) return false;
+  const th = t.thetaAt(st.s), along = st.vx * Math.sin(th) + st.vz * Math.cos(th);
+  if (along < 6) return false;                      // crawling up to it: you drop in
+  const land = t.pointSD(w.s1 + 1.5, st.d), T = (w.s1 + 1.5 - st.s) / along;
+  const need = (t.baseHeightAt(land.x, land.z) - st.y) / T + 0.5 * PHYS.g * T;
+  // holding the jump button as you reach it adds your charge on top
+  const extra = st.jumpHeld ? 1.2 + 2 * (st.charge / 0.4) : 0;
+  st.perfect = st.jumpHeld; st.jumpHeld = false; st.charge = 0;
+  if (st.perfect) { st.boost = Math.min(100, st.boost + 5); st.events.push({ type: 'perfect' }); }
+  const lift = clamp(need, 2.5, 8.5);
+  st.vy = Math.min(Math.max(st.vy, lift), Math.max(lift, 5.5)) + extra;       // a slight jump, however fast you arrive
+  return true;
+}
+
+// inside the triple tunnel: keep to one bore, off the rock between them, and under the roof
+function tunnelWalls(st, t) {
+  const sd = t.sdAt(st.x, st.z);
+  st.tunnel = sd.s > TUNNEL.s0 && sd.s < TUNNEL.s1;
+  if (!st.tunnel) return;
+  const c = nearestBore(sd.d), off = sd.d - c;
+  // the dividers come to a rounded nose, so meeting one head on slides you into a bore
+  const lim = TUNNEL.half - 0.4 + 0.85 * (1 - clamp((sd.s - TUNNEL.s0) / 5, 0, 1)), over = Math.abs(off) - lim;
+  if (over > 0) {
+    const th = t.thetaAt(sd.s), side = Math.sign(off), rx = Math.cos(th) * side, rz = -Math.sin(th) * side;
+    st.x -= rx * over; st.z -= rz * over;
+    const into = st.vx * rx + st.vz * rz;
+    if (into > 0) {
+      st.vx -= rx * into; st.vz -= rz * into;
+      if (into > 1.5 && !(st.bumpT > 0)) { st.events.push({ type: 'bump' }); st.bumpT = 0.35; const k = 1 - Math.min(0.25, into * 0.02); st.vx *= k; st.vz *= k; }
+      if (st.mode === 'ground') st.yaw += wrapAngle(Math.atan2(st.vx, st.vz) - st.yaw) * 0.12;
+    }
+  }
+  const roof = t.heightAt(st.x, st.z) + TUNNEL.height - 1.7;
+  if (st.y > roof) { st.y = roof; st.vy = Math.min(0, st.vy); }
+}
+
+// rock walls to scrape along, and the stream to fall into
+function canyonHazards(st, t) {
+  const sd = t.sdAt(st.x, st.z), lim = t.wallAt(sd.s) - 0.45, over = Math.abs(sd.d) - lim;
+  if (over > 0) {
+    const th = t.thetaAt(sd.s), side = Math.sign(sd.d), rx = Math.cos(th) * side, rz = -Math.sin(th) * side;
+    st.x -= rx * over; st.z -= rz * over;
+    const into = st.vx * rx + st.vz * rz;
+    if (into > 0) {
+      st.vx -= rx * into; st.vz -= rz * into;
+      if (into > 12 && st.invulnT <= 0 && st.mode !== 'crash') return crash(st, 'wall');
+      if (into > 1.5 && !(st.bumpT > 0)) { st.events.push({ type: 'bump' }); st.bumpT = 0.35; const k = 1 - Math.min(0.3, into * 0.025); st.vx *= k; st.vz *= k; }
+      // turn the board to run along the rock instead of into it
+      if (st.mode === 'ground') st.yaw += wrapAngle(Math.atan2(st.vx, st.vz) - st.yaw) * 0.12;
+    }
+  }
+  tunnelWalls(st, t);
+  const w = t.stream;
+  if (w && st.mode !== 'crash' && sd.s > w.s0 && sd.s < w.s1) {
+    const bank = t.baseHeightAt(st.x, st.z);
+    if (st.y < bank - 1.5) { crash(st, 'water'); st.crashT = 0.9; st.vx *= 0.3; st.vz *= 0.3; st.vy = 0; }
+  }
+}
+
+// pick-ups and semis on the icy road: hit one below its roof and you are down
+function trafficHazard(st, world) {
+  const t = world.track, sd = t.sdAt(st.x, st.z);
+  const v = vehicleAt(sd.s, sd.d, world.time || 0);
+  if (!v || st.y > t.heightAt(st.x, st.z) + v.h - 0.2) return;
+  crash(st, 'truck'); st.crashT = 1.4;
+  st.vx = Math.cos(t.thetaAt(sd.s)) * v.dir * v.speed * 0.6; st.vz = -Math.sin(t.thetaAt(sd.s)) * v.dir * v.speed * 0.6; st.vy = 3;
+}
+
 function updateTrackPos(st, t) {
   const sd = t.sdAt(st.x, st.z); st.s = sd.s; st.d = sd.d;
   st.surface = t.surfaceAt(st.s, st.d);
@@ -165,12 +245,23 @@ function stepGround(st, inp, world, dt, speed) {
   // steering (right = -yaw)
   const tuck = !st.finished && inp.pitch < -0.4 && Math.abs(inp.steer) < 0.5;
   const lean = inp.pitch > 0.5;
-  const turnRate = lerp(2.7, 1.45, clamp(speed / 30, 0, 1)) * S.turn * (tuck ? 0.6 : 1) * (st.crouch > 0.6 ? 0.85 : 1);
+  const turnRate = lerp(2.7, 1.45, clamp(speed / 30, 0, 1)) * S.turn * (tuck ? 0.6 : 1) * (st.crouch > 0.6 ? 0.85 : 1) * (inp.sens || 1);     // the player's steering sensitivity setting
   let steer = inp.steer;
   if (st.finished) steer = 0;
-  st.yaw -= steer * turnRate * dt;
+  // Carving: hold a turn steady at speed and the edge bites. The sidecut then does the turning, with
+  // hardly any speed lost. Snatch at the stick, brake or cross edges and it breaks back into a skid.
+  st.steerLag = lerp(st.steerLag, steer, 1 - Math.exp(-7 * dt));
+  const jerk = inp.noCarve ? 0 : clamp((Math.abs(steer - st.steerLag) - 0.35) / 0.5, 0, 1);
+  const bite = surf === 'ice' ? 0.55 : 1;          // an edge only half holds on ice
+  const holding = speed > 10 && Math.abs(steer) > 0.3 && steer * st.edge > 0 && jerk === 0 && !inp.brake && !st.finished && !inp.noCarve;
+  st.carve = holding ? Math.min(bite, st.carve + (dt / 0.45) * bite) : Math.max(0, st.carve - dt * (jerk > 0 || inp.brake ? 8 : 3.5));
+  const carve = st.carve;
+  if (carve > 0.85 && !st.carving) { st.carving = true; st.events.push({ type: 'carve' }); }
+  else if (carve < 0.2) st.carving = false;
+  if (carve > 0.5) st.boost = Math.min(100, st.boost + 5 * carve * dt);
+  st.yaw -= steer * turnRate * (1 + 0.2 * carve * clamp((speed - 10) / 15, 0, 1)) * dt;
   st.edge = lerp(st.edge, steer * clamp(speed / 9, 0, 1), 1 - Math.exp(-10 * dt));
-  st.crouch = lerp(st.crouch, inp.jump ? 1 : tuck ? 0.75 : inp.brake ? 0.55 : 0.2, 1 - Math.exp(-12 * dt));
+  st.crouch = lerp(st.crouch, inp.jump ? 1 : tuck ? 0.75 : inp.brake ? 0.55 : 0.2 + 0.35 * st.carve, 1 - Math.exp(-12 * dt));
   st.tuck = tuck;
 
   // gravity along the slope
@@ -184,11 +275,13 @@ function stepGround(st, inp, world, dt, speed) {
   if (along < -1 && speed > 2) { st.yaw = wrapAngle(st.yaw + Math.PI); st.switch = !st.switch; fx = -fx; fy = -fy; fz = -fz; along = -along; }
   const lx = st.vx - fx * along, ly = st.vy - fy * along, lz = st.vz - fz * along;
   const lat = Math.hypot(lx, ly, lz);
-  const k = 1 - Math.exp(-(7 + 7 * Math.abs(steer)) * grip * S.grip * dt);
-  const keep = 0.9 * grip;
+  const k = 1 - Math.exp(-(7 + 7 * Math.abs(steer)) * grip * S.grip * (1 + 1.3 * carve) * dt);
+  // share of the sideways speed that survives a turn: nearly all of it on a clean edge, less in a snatched skid
+  const keep = lerp((0.9 - 0.35 * jerk) * grip, 0.995, carve);
   // rotate the velocity toward the board without creating energy: removed lateral speed is partly kept as forward speed
   const latLeft = lat * (1 - k);
-  const newAlong = Math.sqrt(Math.max(along, 0) ** 2 + Math.max(0, lat * lat - latLeft * latLeft) * keep);
+  // and a loaded edge springs the rider out of the arc: a carve drives forward a little
+  const newAlong = Math.sqrt(Math.max(along, 0) ** 2 + Math.max(0, lat * lat - latLeft * latLeft) * keep) + (speed < 30 * S.speed ? 1.4 * carve * dt : 0);
   st.vx = fx * newAlong + lx * (1 - k); st.vy = fy * newAlong + ly * (1 - k); st.vz = fz * newAlong + lz * (1 - k);
   st.skid = lat * Math.sqrt(1 - keep) * Math.min(1, k * 4) * 8;
 
@@ -197,18 +290,27 @@ function stepGround(st, inp, world, dt, speed) {
   // friction and drag
   const sp = Math.hypot(st.vx, st.vy, st.vz);
   if (sp > 0.01) {
-    let dec = mu * g * n.y + PHYS.drag * dragMul * (tuck ? 0.8 : lean ? 1.05 : 1) * (st.draft ? 0.8 : 1) * sp * sp / S.speed;
+    let dec = mu * (1 - 0.6 * carve) * g * n.y + PHYS.drag * dragMul * (tuck ? 0.8 : lean ? 1.05 : 1) * (st.draft ? 0.8 : 1) * sp * sp / S.speed;
     dec = Math.min(dec * dt, sp);
     st.vx -= (st.vx / sp) * dec; st.vy -= (st.vy / sp) * dec; st.vz -= (st.vz / sp) * dec;
   }
-  // boost pads
+  // a winner about to step off the board comes to a proper halt
+  if (st.finished && st.celebrate && Math.hypot(st.vx, st.vz) < 3.5) st.vx = st.vy = st.vz = 0;
+
+  // boost pads: a share more speed than you arrived with, once per visit, fed in along your line
   const pad = t.padAt(st.s, st.d);
   if (pad && !st.finished) {
-    const cap = 30 * S.speed, sp2 = Math.hypot(st.vx, st.vy, st.vz);
-    if (sp2 < cap) { const th = t.thetaAt(st.s); st.vx += Math.sin(th) * 26 * dt; st.vz += Math.cos(th) * 26 * dt; }
-    if (!st.onPad) { st.boost = Math.min(100, st.boost + 4); st.events.push({ type: 'pad' }); }
+    if (!st.onPad) {
+      st.padLeft = Math.hypot(st.vx, st.vy, st.vz) * PHYS.padBoost; st.padRate = st.padLeft / PHYS.padFeed; st.padT = 1;
+      st.boost = Math.min(100, st.boost + 4); st.events.push({ type: 'pad' });
+    }
     st.onPad = true;
   } else st.onPad = false;
+  if (st.padLeft > 0 && !st.finished) {
+    const v = Math.hypot(st.vx, st.vy, st.vz), add = Math.min(st.padLeft, st.padRate * dt);
+    if (v > 0.5) { const f = 1 + add / v; st.vx *= f; st.vy *= f; st.vz *= f; }
+    st.padLeft -= add;
+  }
 
   // ground tricks: nose/tail press keeps a combo alive
   st.press = Math.abs(inp.pitch) > 0.6 && !tuck && speed > 5 && !inp.jump ? (inp.pitch > 0 ? 1 : -1) : 0;
@@ -230,6 +332,9 @@ function stepGround(st, inp, world, dt, speed) {
     st.charge = 0; popped = true;
     if (st.perfect) { st.boost = Math.min(100, st.boost + 5); st.events.push({ type: 'perfect' }); }
   }
+
+  // the lip before the stream throws you across by itself: just enough lift for the speed you carry
+  if (!popped && streamLaunch(st, t)) popped = true;
 
   // integrate and follow the ground (preserve speed over terrain changes)
   const vBefore = Math.hypot(st.vx, st.vy, st.vz);
@@ -253,6 +358,7 @@ function stepGround(st, inp, world, dt, speed) {
 }
 
 function takeoff(st, popped) {
+  st.carve = 0; st.carving = false;
   st.mode = 'air'; st.airT = 0; st.spin = 0; st.flip = 0; st.spinVel = 0; st.flipVel = 0; st.grabT = 0; st.grabMax = 0; st.grab = -1;
   st.tweakT = 0; st.takeoffY = st.y; st.takeoffSwitch = st.switch; st.sigArmed = st.boost >= 99 && !st.finished; st.sigT = 0; st.pressT = 0;
   st.events.push({ type: 'takeoff', popped, perfect: st.perfect });
@@ -265,7 +371,7 @@ function stepAir(st, inp, world, dt, speed) {
   const ad = 1 - 0.0009 * speed * dt; st.vx *= ad; st.vz *= ad; st.vy *= ad;
   // limited air steering
   const hs = Math.hypot(st.vx, st.vz) || 1, rx = st.vz / hs, rz = -st.vx / hs;
-  st.vx += rx * inp.steer * -1.6 * dt; st.vz += rz * inp.steer * -1.6 * dt;
+  st.vx += rx * inp.steer * -1.6 * (inp.sens || 1) * dt; st.vz += rz * inp.steer * -1.6 * (inp.sens || 1) * dt;
   // spins: stick sets the rate; on release finish to the next 180
   const spinRate = 7.6 * S.air;
   if (Math.abs(inp.steer) > 0.3) { st.spinVel = lerp(st.spinVel, -inp.steer * spinRate, 1 - Math.exp(-10 * dt)); st.spinFree = false; }
@@ -310,7 +416,9 @@ function land(st, world, h) {
   const yawErr = Math.min(Math.abs(diff), Math.PI - Math.abs(diff));
   const flipErr = Math.abs(wrapAngle(st.flip));
   const impact = -(st.vx * n.x + st.vy * n.y + st.vz * n.z);
-  const fail = yawErr > 0.62 || flipErr > 0.65 || (st.grab >= 0 && st.airT > 0.5 && impact > 9) || impact > 26;
+  // below the big cliff the snow is bottomless powder: a hit that would break you elsewhere just sinks in
+  const cl = world.track.cliff, deep = !!cl && st.s > cl.s && st.s < cl.s + 170;
+  const fail = yawErr > (deep ? 0.8 : 0.62) || flipErr > 0.65 || (st.grab >= 0 && st.airT > 0.5 && impact > (deep ? 30 : 9)) || impact > (deep ? 48 : 26);
   // project onto the slope; flat landings cost speed
   const vn = st.vx * n.x + st.vy * n.y + st.vz * n.z;
   const before = Math.hypot(st.vx, st.vy, st.vz);

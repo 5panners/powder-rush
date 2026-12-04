@@ -1,8 +1,22 @@
 // Chase camera: trails the rider's velocity, pulls back in the air, widens FOV with speed, kicks on Super Boost.
 import * as THREE from 'three';
 import { clamp, lerp, damp, dampAngle } from '../util/math.js';
+import { TUNNEL, nearestBore } from '../world/canyonLayout.js';
 
 export const CAM_MODES = ['chase', 'close', 'high', 'helmet'];
+
+// pull a point in from the rock walls (they overhang, so the margin is generous)
+function keepInCanyon(track, p) {
+  if (!track.canyon) return;
+  const sd = track.sdAt(p.x, p.z);
+  // in the tunnel: stay inside the bore and under its roof
+  const bored = sd.s > TUNNEL.s0 - 1 && sd.s < TUNNEL.s1 + 1, c = bored ? nearestBore(sd.d) : 0;
+  if (bored) p.y = Math.min(p.y, track.yc(sd.s) + track.stepAt(sd.s) + TUNNEL.height - 0.7);
+  const lim = bored ? TUNNEL.half - 0.7 : Math.max(0.7, track.wallAt(sd.s) - 1.0), over = Math.abs(sd.d - c) - lim;
+  if (over <= 0) return;
+  const th = track.thetaAt(sd.s), side = Math.sign(sd.d - c);
+  p.x -= Math.cos(th) * side * over; p.z += Math.sin(th) * side * over;
+}
 
 export class ChaseCam {
   constructor(camera) {
@@ -24,6 +38,7 @@ export class ChaseCam {
     const dir = lookBack ? -1 : 1;
     const hx = Math.sin(this.heading), hz = Math.cos(this.heading);
     const target = new THREE.Vector3(st.x - hx * dist * dir, st.y + height, st.z - hz * dist * dir);
+    keepInCanyon(track, target);
     const ground = track.heightAt(target.x, target.z);
     if (target.y < ground + 0.9) target.y = ground + 0.9;
     const look = new THREE.Vector3(st.x + hx * 6 * dir, st.y + 0.8 - this.air * 0.6, st.z + hz * 6 * dir);
@@ -36,6 +51,7 @@ export class ChaseCam {
     } else {
       const k = 1 - Math.exp(-(st.mode === 'crash' ? 3 : 9) * dt);
       this.pos.lerp(target, k); this.look.lerp(look, 1 - Math.exp(-14 * dt));
+      keepInCanyon(track, this.pos);
     }
     this.wasBack = lookBack; this.init = true;
     // FOV and shake with speed
@@ -101,11 +117,13 @@ export class ChaseCam {
     const u = clamp((d.t - 0.4) / 2.2, 0, 1), k = u * u * (3 - 2 * u);
     // go round the side nearer to where the camera already is, widening out so it never cuts through the rider
     const turn = Math.atan2(Math.sin(d.aim - d.a), Math.cos(d.aim - d.a));
-    const a = d.a + turn * k, r = lerp(d.r, 2.5, k) + Math.sin(k * Math.PI) * 0.6;
+    // a celebrating winner is shown head to toe, board and all
+    d.wide = damp(d.wide || 0, st.celebrate ? 1 : 0, 3, dt);
+    const a = d.a + turn * k, r = lerp(d.r, 2.5 + 1.7 * d.wide, k) + Math.sin(k * Math.PI) * 0.6;
     this.cam.position.set(at.x + Math.sin(a) * r, at.y + lerp(d.h, 0.12, k), at.z + Math.cos(a) * r);
     const ground = track.heightAt(this.cam.position.x, this.cam.position.z);
     if (this.cam.position.y < ground + 0.5) this.cam.position.y = ground + 0.5;
-    this.look.set(at.x + d.look.x * (1 - k), at.y + lerp(d.look.y, -0.22, k), at.z + d.look.z * (1 - k));
+    this.look.set(at.x + d.look.x * (1 - k), at.y + lerp(d.look.y, -0.22 - 0.2 * d.wide, k), at.z + d.look.z * (1 - k));
     this.cam.lookAt(this.look);
     this.cam.fov = lerp(d.fov, 42, k);
     const w = window.innerWidth, h = window.innerHeight;

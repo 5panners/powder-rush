@@ -132,7 +132,7 @@ export class Particles {
           this.snow.spawn(x, st.y + 0.15, z, vx * 0.6, 0.8 + rnd() * 1.5, vz * 0.6, 0.5 + rnd() * 0.5 + (powder ? 0.8 : 0), 0.22 + rnd() * 0.15, powder ? 1.4 : 0.8, powder ? 0.3 : 0.2, 1, 1, 1, 2.5, 1);
       }
       // hard carves throw a tall fan of snow off the edge; at speed the tail always trails a little
-      const carve = Math.max(0, Math.abs(st.edge) - 0.35) * Math.min(1, sp / 18);
+      const carve = (Math.max(0, Math.abs(st.edge) - 0.35) + (st.carve || 0) * 0.45) * Math.min(1, sp / 18);
       const roost = (carve * 420 + Math.max(0, sp - 12) * 2.2) * dt * this.q;
       for (let i = Math.floor(roost + rnd()); i > 0; i--) {
         const tail = -0.45 - rnd() * 0.45, out = (1.5 + rnd() * 3.5) * (0.4 + carve * 2), up = 0.6 + rnd() * (1.2 + carve * 7);
@@ -145,11 +145,23 @@ export class Particles {
       }
       if (powder && sp > 6 && rnd() < dt * 18 * this.q) this.snow.spawn(st.x - fx * 0.8, st.y + 0.4, st.z - fz * 0.8, st.vx * 0.1, 1 + rnd(), st.vz * 0.1, 2.2, 0.8, 3.5, 0.45, 1, 1, 1, 0.8, -0.1);
     }
+    // and a cyan wake for a moment afterwards
+    if (st.padT > 0 && st.mode !== 'crash') {
+      for (let i = Math.floor(dt * 90 * st.padT * this.q + rnd()); i > 0; i--) this.glow.spawn(st.x + (rnd() - 0.5) * 0.7, st.y + 0.1 + rnd() * 0.5, st.z + (rnd() - 0.5) * 0.7, st.vx * 0.55, rnd(), st.vz * 0.55, 0.3 + rnd() * 0.25, 0.08, -0.05, 0.8 * st.padT, 0.3, 1.0, 1.5, 2, -0.3);
+    }
     if (st.boosting) {
       const n = Math.ceil(dt * (st.superT > 0 ? 160 : 70) * this.q);
       for (let i = 0; i < n; i++) this.glow.spawn(st.x + (rnd() - 0.5) * 0.5, st.y + 0.3 + rnd() * 0.9, st.z + (rnd() - 0.5) * 0.5, -st.vx * 0.15 + (rnd() - 0.5) * 2, rnd() * 1.5, -st.vz * 0.15 + (rnd() - 0.5) * 2, 0.35 + rnd() * 0.25, 0.065, -0.04, 0.75, color.r * 1.6, color.g * 1.6, color.b * 1.6, 2, -0.5);
     }
     if (st.mode === 'rail' && rnd() < 0.7) this.glow.spawn(st.x, st.y, st.z, (rnd() - 0.5) * 3, rnd() * 3, (rnd() - 0.5) * 3, 0.3, 0.06, 0, 1, 0.8, 0.95, 1.4, 1, 9);
+  }
+
+  // a ring of sparks thrown up as a rider crosses onto a boost pad
+  padBurst(st) {
+    for (let i = 0; i < 46 * this.q; i++) {
+      const a = Math.random() * 6.28, out = 1.5 + Math.random() * 3.5;
+      this.glow.spawn(st.x, st.y + 0.2, st.z, Math.cos(a) * out + st.vx * 0.7, 0.6 + Math.random() * 3, Math.sin(a) * out + st.vz * 0.7, 0.35 + Math.random() * 0.35, 0.07 + Math.random() * 0.06, -0.03, 0.9, 0.35, 1.1, 1.5, 1.2, 2);
+    }
   }
 
   burst(x, y, z, n, power, vx = 0, vz = 0) {

@@ -159,9 +159,11 @@ export class Terrain {
     this.featMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0, envMapIntensity: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     snowMaterialPatch(this.featMat, shared);
     for (const f of track.features) {
-      if (f.type === 'kicker') this.featureMesh(f.s0 - f.len - 1.5, f.s0 + f.h * 1.2 + 1.5, f.d - f.w - 3, f.d + f.w + 3, 0.4);
+      if (f.type === 'kicker') { const lim = track.canyon ? track.widthAt(f.s0) + 1 : 1e3; this.featureMesh(f.s0 - f.len - 1.5, f.s0 + f.h * 1.2 + 1.5, Math.max(-lim, f.d - f.w - 3), Math.min(lim, f.d + f.w + 3), 0.4); }
+      if (f.type === 'stream') { const W = track.widthAt(f.s0) + 2.5; this.featureMesh(f.s0 - 4.5, f.s1 + 4.5, -W, W, 0.35); }
       if (f.type === 'drop') { const W = track.widthAt(f.s0); this.featureMesh(f.s0 - 47, f.s0 + 3.5, -W - 17, W + 17, 0.6); }
     }
+    if (track.cliff) { const W = track.widthAt(track.cliff.s) + 2.5; this.featureMesh(track.cliff.s - 5, track.cliff.s + 3, -W, W, 0.3); }
   }
 
   // fine mesh for kickers and drops, sampled from the exact feature height
@@ -175,7 +177,7 @@ export class Terrain {
       pos[k * 3] = p.x; pos[k * 3 + 1] = t.heightAt(p.x, p.z) + 0.02; pos[k * 3 + 2] = p.z;
       const W = t.widthAt(s), mask = 1 - smoothstep(W - 1, W + 3, Math.abs(d));
       col[k * 3] = 0.95; col[k * 3 + 1] = 0.965; col[k * 3 + 2] = 1.0;
-      trk[k * 4] = d; trk[k * 4 + 1] = mask * 0.5; trk[k * 4 + 3] = s;
+      trk[k * 4] = d; trk[k * 4 + 1] = mask * (t.canyon ? 0.15 : 0.5); trk[k * 4 + 3] = s;
     }
     for (let a = 0; a < ns - 1; a++) for (let b = 0; b < nd - 1; b++) { const p = a * nd + b, q = p + 1, r = p + nd, u = r + 1; idx.push(p, r, q, q, r, u); }
     const g = new THREE.BufferGeometry();
@@ -209,8 +211,10 @@ export class Terrain {
       const ao = clamp(1 + (t.H[k] - sum / cnt) * 0.05, 0.72, 1.06) * (1 - (1 - mask) * 0.0);
       const base = mask > 0 ? [snow[0] + (piste[0] - snow[0]) * mask, snow[1] + (piste[1] - snow[1]) * mask, snow[2] + (piste[2] - snow[2]) * mask] : snow;
       const sn = [base[0] + (iceC[0] - base[0]) * ice, base[1] + (iceC[1] - base[1]) * ice, base[2] + (iceC[2] - base[2]) * ice];
-      for (let c = 0; c < 3; c++) this.C[k * 3 + c] = sn[c] * ao;
-      this.T[k * 4] = d; this.T[k * 4 + 1] = mask; this.T[k * 4 + 2] = ice; this.T[k * 4 + 3] = s;
+      // canyon floor: wind-scoured streaks and dips picked out so the snow never reads as one flat sheet
+      const streak = t.canyon ? 1 + t.noise(d / 2.6, s / 17) * 0.07 + t.noiseB(d / 7, s / 6) * 0.05 : 1;
+      for (let c = 0; c < 3; c++) this.C[k * 3 + c] = sn[c] * ao * streak;
+      this.T[k * 4] = d; this.T[k * 4 + 1] = mask * (t.canyon ? 0.4 : 1); this.T[k * 4 + 2] = ice; this.T[k * 4 + 3] = s;
     }
   }
 
@@ -238,7 +242,12 @@ export class Terrain {
     let v = 0;
     const put = (i, j, drop) => {
       const k = j * t.nx + i;
-      pos[v * 3] = t.x0 + i * t.cell; pos[v * 3 + 1] = t.H[k] - drop; pos[v * 3 + 2] = t.z0 + j * t.cell;
+      // the cliff step, and the ground sunk out of the way where finer meshes take over (cliff lip, stream)
+      const s = t.S[k];
+      let y = t.H[k];
+      if (t.cliff && s > t.cliff.s - 2.7) y -= t.cliff.h;
+      if (t.stream && s > t.stream.s0 - 1.6 && s < t.stream.s1 + 1.6) y -= t.stream.depth + 0.6;
+      pos[v * 3] = t.x0 + i * t.cell; pos[v * 3 + 1] = y - drop; pos[v * 3 + 2] = t.z0 + j * t.cell;
       for (let c = 0; c < 3; c++) { nor[v * 3 + c] = this.N[k * 3 + c]; col[v * 3 + c] = this.C[k * 3 + c]; }
       for (let c = 0; c < 4; c++) trk[v * 4 + c] = this.T[k * 4 + c];
       return v++;

@@ -175,8 +175,10 @@ export class SkySystem {
   apply(force = false) {
     const h = ((this.hour % 24) + 24) % 24;
     const k = this.key(h);
-    const el = along(SUN_PATH, h, 1);
-    const az = along(SUN_PATH, h, 2);
+    let el = along(SUN_PATH, h, 1);
+    let az = along(SUN_PATH, h, 2);
+    const ov = this.override;
+    if (ov && el > 0) { el = Math.max(el, ov.el * smoothstep(0, 0.07, el)); az = ov.az; }
     const sunDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
     const mel = Math.max(0.35, -el * 0.75 + 0.2);
     const maz = ((h - 12) / 12) * Math.PI + 0.9; // the moon keeps its own course
@@ -200,7 +202,9 @@ export class SkySystem {
     this.lightDir = useMoon ? moonDir : sunDir;
     this.sun.color.copy(useMoon ? new THREE.Color(0x9fb4e0) : k.sun);
     this.sun.intensity = (useMoon ? k.si * 2.1 : k.si * smoothstep(-0.05, 0.08, el)) * (1 - overcast * 0.85); // a bright full moon
-    this.hemi.color.copy(k.sky); this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.9) * (1 + night * 0.45);
+    this.hemi.color.copy(k.sky);
+    const fill = this.override?.fill || 1;
+    if (this.override?.bounce && night < 0.5) this.hemi.groundColor.lerp(new THREE.Color(this.override.bounce), 0.6);   // light thrown back off warm rock this.hemi.groundColor.copy(k.gnd); this.hemi.intensity = k.ai * (1 + overcast * 0.9) * (1 + night * 0.45) * fill;
     this.fog.color.copy(grey(k.fog, overcast * 0.6));
     // snowfall closes the view in fast: density grows faster than the weather's fog factor, capped so the course stays readable
     this.fog.density = Math.min(0.0035, 0.000085 * Math.pow(w.fog, 2.4));
@@ -210,7 +214,7 @@ export class SkySystem {
     const lowSun = 1 - smoothstep(0.12, 0.6, el), clear = 1 - overcast * 0.85;
     MIST.a.set([this.lightDir.x, this.lightDir.y, this.lightDir.z, (useMoon ? 0.25 : 0.3 + 0.55 * lowSun) * clear]);
     const glow = useMoon ? new THREE.Color(0x4c6396).multiplyScalar(0.5) : k.sun.clone().lerp(k.hor, 0.25).multiplyScalar(1.05 + 0.4 * lowSun);
-    MIST.b.set([glow.r, glow.g, glow.b, along(MIST_BY_HOUR, h, 1) * (w.fog > 1 ? 0.7 : 1)]);
+    MIST.b.set([glow.r, glow.g, glow.b, Math.max(along(MIST_BY_HOUR, h, 1), this.override?.mist || 0) * (w.fog > 1 ? 0.7 : 1)]);
     u.uFogCol.value.copy(this.fog.color);
     u.uHaze.value = (0.45 + 0.4 * lowSun) * (1 - night * 0.65);
     this.lowSun = lowSun;
@@ -238,7 +242,7 @@ export class SkySystem {
     if (this.cycle) { this.hour = (this.hour + (dt * 24) / 1200) % 24; this.apply(); }
     this.dome.position.copy(camera.position);
     // the mist's top sits a little under the rider, so valleys ahead fill with it and the course stays clear
-    const top = focus.y - 24;
+    const top = focus.y + (this.override ? this.override.mistTop : -24);
     MIST.c[0] = Math.abs(top - MIST.c[0]) > 60 || !dt ? top : MIST.c[0] + (top - MIST.c[0]) * Math.min(1, dt * 2);
     MIST.c[1] = this.uniforms.uTime.value;
     const L = this.lightDir;

@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { jacketTexture, armTexture, legTexture, fabricMaterial } from './gear.js';
 import { buildHead } from './head.js';
 import { Limb, Torso, solveIK } from './body.js';
-import { posePlan, blendPose, newPose } from './pose.js';
+import { posePlan, blendPose, newPose, celebratePose, CELEBRATIONS, UNSTRAP } from './pose.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
@@ -106,7 +106,11 @@ export class RiderModel {
         [new THREE.BoxGeometry(0.03, 0.022, 0.024), 0xb9bec6, V(0.03, 0.178, 0.05)],                     // ratchet
         [new THREE.BoxGeometry(0.055, 0.01, 0.04), c.accent, V(0.075, 0.128, 0), E(0, 0, -0.5)],
       ];
-      const m = merged(parts, gearMat); m.castShadow = true; foot.add(m);
+      // the binding stays with the board; the boot is the rider's, and walks off it to celebrate
+      const isBoot = (i) => i >= 3 && i !== 6 && i !== 7 && i !== 8;
+      const bind = merged(parts.filter((_, i) => !isBoot(i)), gearMat); bind.castShadow = true; foot.add(bind);
+      const boot = new THREE.Group(), shoe = merged(parts.filter((_, i) => isBoot(i)), gearMat); shoe.castShadow = true; boot.add(shoe); foot.add(boot);
+      foot.userData.boot = boot;
       this.deck.add(foot);
       return foot;
     });
@@ -158,7 +162,7 @@ export class RiderModel {
     this.qYaw = new THREE.Quaternion(); this.qTilt = new THREE.Quaternion(); this.qEdge = new THREE.Quaternion(); this.qFlip = new THREE.Quaternion();
     this.normal = new THREE.Vector3(0, 1, 0);
     this.time = Math.random() * 10;
-    this.airT = 0; this.landKick = 0; this.headYaw = 0; this.lastMode = 'ground'; this.lastPitch = 0; this.flipRate = 0;
+    this.airT = 0; this.celT = 0; this.bootsOff = false; this.landKick = 0; this.headYaw = 0; this.lastMode = 'ground'; this.lastPitch = 0; this.flipRate = 0;
   }
 
   setVisible(v) { this.root.visible = v; }
@@ -199,6 +203,9 @@ export class RiderModel {
   update(st, dt) {
     this.time += dt;
     const p = this.p, v = this.v;
+    // winners climb off the board once they have all but stopped
+    const party = st.celebrate && st.mode === 'ground' && (this.celT > 0 || (st.speed || 0) < 3.5);
+    this.celT = party ? this.celT + dt : 0;
     // root transform
     this.root.position.set(st.x, st.y, st.z);
     const grounded = st.mode === 'ground' || st.mode === 'rail';
@@ -208,7 +215,8 @@ export class RiderModel {
     this.root.quaternion.copy(this.qTilt).multiply(this.qYaw);
     const edge = st.mode === 'ground' ? st.edge : 0;
     // carve: board and body roll onto the edge (toe edge is +x). Flips turn about the body's middle, not the feet.
-    this.qEdge.setFromAxisAngle(Z, -edge * 0.5);
+    const carve = st.mode === 'ground' ? st.carve || 0 : 0;
+    this.qEdge.setFromAxisAngle(Z, -edge * (0.5 + 0.44 * carve));       // right over on the edge in a carve
     this.qFlip.setFromAxisAngle(X, st.pitch || 0);
     this.tilt.quaternion.copy(this.qEdge).multiply(this.qFlip);
     if (st.mode === 'crash') this.tilt.quaternion.multiply(tmpQ.setFromAxisAngle(Z, st.roll || 0));
@@ -228,12 +236,38 @@ export class RiderModel {
 
     const speed = st.speed || 0;
     const target = posePlan({
-      mode: st.mode, crouch: p.crouch, edge: edge * facing, grab: st.mode === 'air' ? st.grab : -1, tweak: !!st.tweaking, signature: !!st.sigPose && st.mode === 'air',
+      mode: st.mode, crouch: p.crouch, edge: clamp(edge * (1 + 0.5 * carve), -1.3, 1.3) * facing, grab: st.mode === 'air' ? st.grab : -1, tweak: !!st.tweaking, signature: !!st.sigPose && st.mode === 'air',
       press: st.mode === 'ground' ? (st.press || 0) * facing : 0, boosting: st.boosting, tuck: st.tuck, speed, airT: this.airT, spin: (st.spinVel || 0), flipRate: this.flipRate,
       landKick: this.landKick, idle: st.mode === 'ground' && speed < 1.5, finished: !!st.finished && st.mode === 'ground', charge: st.mode === 'ground' ? (st.charge || 0) : 0, time: this.time,
     });
-    const rate = st.mode === 'crash' ? 14 : st.mode === 'air' ? 11 : 10;
-    this.solve(blendPose(this.pose, target, 1 - Math.exp(-rate * dt)), st, dt, facing);
+    const cel = this.celT > 0 ? celebratePose((st.celebrate - 1) % CELEBRATIONS.length, this.celT) : null;
+    const rate = st.mode === 'crash' ? 14 : cel ? (this.celT < UNSTRAP + 0.7 ? 9 : 22) : st.mode === 'air' ? 11 : 10;
+    const hop = cel ? cel.hop : 0; if (cel) delete cel.hop;
+    this.placeBoots(this.celT - UNSTRAP, hop, dt);
+    this.solve(blendPose(this.pose, cel || target, 1 - Math.exp(-rate * dt)), st, dt, facing);
+  }
+
+  // strapped in, the boots ride on the board; off it, they stand on the snow (u: seconds since stepping off)
+  placeBoots(u, hop, dt) {
+    const off = u > 0;
+    if (!off && !this.bootsOff) return;
+    this.feet.forEach((foot, i) => {
+      const boot = foot.userData.boot, side = i ? -1 : 1;
+      if (off) {
+        if (boot.parent !== this.stance) { // step off from wherever the board has them
+          foot.updateMatrix(); this.deck.updateMatrix();
+          tmpM.multiplyMatrices(this.deck.matrix, foot.matrix).decompose(boot.position, boot.quaternion, boot.scale);
+          this.stance.add(boot);
+        }
+        const k = 1 - Math.exp(-7 * dt);
+        boot.position.x += (0 - boot.position.x) * k; boot.position.z += (side * 0.23 - boot.position.z) * k;
+        boot.position.y += (-0.01 - boot.position.y) * k + 0;
+        boot.userData.lift = hop;
+        boot.quaternion.slerp(tmpQ.setFromAxisAngle(UP, -side * 0.28), k);
+      } else { boot.position.set(0, 0, 0); boot.quaternion.identity(); boot.userData.lift = 0; foot.add(boot); }
+      boot.children[0].position.y = boot.userData.lift;
+    });
+    this.bootsOff = off;
   }
 
   // place every body part from the blended pose
@@ -247,7 +281,8 @@ export class RiderModel {
     for (let i = 0; i < 2; i++) v.sh[i].set(0, -0.08, (i ? -1 : 1) * 0.195).applyQuaternion(this.qc).add(v.neck);
 
     // board: raised and tweaked relative to the body; pulled further in until a grabbing hand can reach it
-    this.deck.quaternion.setFromEuler(tmpE.set(P.pitch, P.yaw, P.roll, 'YZX'));
+    // held aloft, the board turns face-out first and then tips; ridden, it tips about its own length
+    this.deck.quaternion.setFromEuler(tmpE.set(P.pitch, P.yaw, P.roll, this.celT > UNSTRAP ? 'XYZ' : 'YZX'));
     v.boardOff.fromArray(P.board);
     for (let it = 0; it < 4; it++) {
       for (let i = 0; i < 2; i++) {
@@ -263,7 +298,9 @@ export class RiderModel {
     for (let i = 0; i < 2; i++) {
       const side = i ? -1 : 1, foot = this.feet[i];
       v.hip.set(0, -0.065, side * 0.088).applyQuaternion(this.qp).add(v.pelvis);
-      v.ankle.set(-0.025, 0.17, 0).applyQuaternion(foot.quaternion).add(foot.position).applyQuaternion(this.deck.quaternion).add(this.deck.position);
+      const boot = foot.userData.boot;
+      if (this.bootsOff) { v.ankle.set(-0.025, 0.17 + boot.userData.lift, 0).applyQuaternion(boot.quaternion).add(boot.position); }
+      else v.ankle.set(-0.025, 0.17, 0).applyQuaternion(foot.quaternion).add(foot.position).applyQuaternion(this.deck.quaternion).add(this.deck.position);
       v.pole.fromArray(i ? P.kneeL : P.kneeR);
       solveIK(v.hip, v.ankle, THIGH, SHIN, v.pole, v.knee, v.end);
       // the leg always reaches the boot (it may stretch a touch past the bone lengths)
@@ -302,7 +339,7 @@ export class RiderModel {
     }
     v.look.applyAxisAngle(UP, -this.body.rotation.y - this.stance.rotation.y);
     v.look.applyQuaternion(tmpQ.copy(this.qc).invert());
-    const want = st.mode === 'crash' || st.portrait ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
+    const want = st.mode === 'crash' || st.portrait || this.celT > 0 ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
     this.headYaw += (want - this.headYaw) * (1 - Math.exp(-7 * dt));
     // keep the head more upright than the chest
     this.head.quaternion.copy(this.qc).slerp(tmpQ.identity(), 0.55).multiply(tmpQ.setFromAxisAngle(UP, this.headYaw)).multiply(tmpQ.setFromAxisAngle(Z, -P.nod));

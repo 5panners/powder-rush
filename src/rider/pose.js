@@ -45,6 +45,54 @@ function grabPose(p, g, tweak, t) {
   p.handR = [p.handR[0], p.handR[1] + Math.sin(t * 7) * 0.012, p.handR[2]];
 }
 
+// ---- the winner's celebrations ----
+export const CELEBRATIONS = ['Trophy lift', 'One-hand hops', 'Air guitar', 'Plant and pump'];
+export const UNSTRAP = 0.75;      // seconds spent bending down to the bindings before the board comes off
+
+// kind: 0.., t: seconds since the celebration began. Returns the pose, with `hop` (how far the boots
+// are off the snow). Board offsets and rotations are in the stance frame; gp are grip points on the board
+export function celebratePose(kind, t) {
+  const p = base();
+  p.hop = 0;
+  p.kneeR = [1, 0, 0.35]; p.kneeL = [1, 0, -0.35];
+  if (t < UNSTRAP) { // reach down for the board
+    const k = Math.min(1, t / 0.45);
+    p.hip = [-0.2 * k, 0.93 - 0.42 * k, 0]; p.lean = 0.1 + 0.55 * k; p.bend = 0.1 + 0.6 * k; p.twist = 0; p.nod = 0.35;
+    p.grabR = p.grabL = k; p.gpR = [0.1, 0.035, 0.12]; p.gpL = [0.1, 0.035, -0.12]; p.poleR = [-0.3, 0.1, 1]; p.poleL = [-0.3, 0.1, -1];
+    return p;
+  }
+  const u = t - UNSTRAP;
+  p.hip = [-0.02, 0.93, 0]; p.lean = 0; p.bend = -0.06; p.twist = 0; p.hipTwist = 0; p.nod = -0.12;
+  if (kind === 0) { // trophy: board overhead in both hands, swung from side to side
+    const sway = Math.sin(u * 3.6), up = Math.abs(Math.sin(u * 3.6));
+    p.hip = [-0.02, 0.93 + up * 0.015, sway * 0.07]; p.side = sway * 0.12; p.bend = -0.14; p.nod = -0.25;
+    p.board = [0.1, 1.96 + up * 0.04, sway * 0.16]; p.roll = -Math.PI / 2; p.pitch = sway * 0.2;
+    p.grabR = p.grabL = 1; p.gpR = [0, 0, 0.4]; p.gpL = [0, 0, -0.4]; p.poleR = [0.1, -0.2, 1]; p.poleL = [0.1, -0.2, -1];
+  } else if (kind === 1) { // jumping for joy, board held high in one hand, the other punching the air
+    const beat = (u * 1.7) % 1, jump = Math.sin(beat * Math.PI);
+    p.hop = jump * 0.34;
+    p.hip = [-0.02, 0.8 + jump * 0.15 + p.hop, 0]; p.lean = 0.1 * (1 - jump); p.bend = 0.12 * (1 - jump) - 0.1; p.nod = -0.2;
+    p.board = [0.06, 1.86 + p.hop * 0.9, 0.52]; p.pitch = -1.25; p.roll = -Math.PI / 2;
+    p.grabR = 1; p.gpR = [0, 0, -0.42]; p.poleR = [0.1, -0.2, 1];
+    p.handL = [0.16, 0.12 + jump * 0.34, -0.22]; p.poleL = [-0.2, -0.6, -1];
+    p.kneeR = [1, 0.1, 0.4]; p.kneeL = [1, 0.1, -0.4];
+  } else if (kind === 2) { // air guitar: the board slung across the body, strumming hard, knees going
+    const strum = Math.sin(u * 15), rock = Math.sin(u * 3.9);
+    p.hip = [-0.06, 0.84 + Math.abs(rock) * 0.05, rock * 0.05]; p.lean = 0.06; p.bend = -0.2 + rock * 0.1; p.twist = rock * 0.18; p.nod = 0.1 + Math.max(0, Math.sin(u * 7.8)) * 0.3;
+    p.board = [0.27, 1.12 + rock * 0.02, 0.04]; p.pitch = -0.62; p.roll = -Math.PI / 2; p.yaw = rock * 0.1;
+    p.grabR = 1; p.gpR = [0, 0, 0.42]; p.poleR = [-0.2, -0.8, 0.7];
+    p.grabL = 0.85; p.gpL = [-0.05, -0.04 + strum * 0.09, -0.12]; p.poleL = [-0.7, -0.2, -0.8];
+    p.kneeR = [1, 0, 0.55]; p.kneeL = [1, 0, -0.55];
+  } else { // board planted on its tail beside them, a hand on its tip, fist pumping
+    const pump = Math.max(0, Math.sin(u * 6.5));
+    p.hip = [-0.02, 0.92, 0.04]; p.side = 0.07; p.bend = -0.08; p.twist = -0.12; p.nod = -0.15;
+    p.board = [0.06, 0.8, 0.5]; p.pitch = -Math.PI / 2; p.roll = -Math.PI / 2;
+    p.grabR = 1; p.gpR = [0, 0, 0.74]; p.poleR = [-0.4, -0.5, 0.9];
+    p.handL = [0.2, 0.02 + pump * 0.4, -0.2]; p.poleL = [-0.2, -0.8, -0.7];
+  }
+  return p;
+}
+
 // s: { mode, crouch, edge (stance frame), grab, tweak, signature, press, boosting, tuck, speed, airT, spin, flipRate,
 //      landKick, idle, finished, charge, time }
 export function posePlan(s) {

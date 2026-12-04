@@ -1,8 +1,7 @@
 // Keyboard + Gamepad API (standard mapping) into one input frame. Also drives menu navigation and rumble.
 import { clamp } from './util/math.js';
 
-const DZ = 0.14;
-const dz = (v) => (Math.abs(v) < DZ ? 0 : (v - Math.sign(v) * DZ) / (1 - DZ));
+const dz = (v, zone = 0.14) => (Math.abs(v) < zone ? 0 : (v - Math.sign(v) * zone) / (1 - zone));
 
 export class Input {
   constructor() {
@@ -11,6 +10,8 @@ export class Input {
     this.padPrev = [];
     this.lastDevice = 'keyboard';
     this.steerK = 0;
+    // player settings: how hard the board turns, how fast keys build to full lock, stick dead zone
+    this.sens = 1; this.keyRate = 1; this.deadzone = 0.14;
     this.frame = { steer: 0, pitch: 0, jump: false, boost: false, brake: false, grab: 0, tweak: false, rx: 0, ry: 0, look: false };
     addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
@@ -35,7 +36,7 @@ export class Input {
     const left = k.has('KeyA') || k.has('ArrowLeft'), right = k.has('KeyD') || k.has('ArrowRight');
     const target = (right ? 1 : 0) - (left ? 1 : 0);
     // ease keyboard steering in over ~120 ms
-    this.steerK += clamp(target - this.steerK, -dt / 0.12, dt / 0.12);
+    this.steerK += clamp(target - this.steerK, (-dt * this.keyRate) / 0.12, (dt * this.keyRate) / 0.12);
     if (target === 0 && Math.abs(this.steerK) < 0.05) this.steerK = 0;
     let steer = this.steerK;
     let pitch = ((k.has('KeyW') || k.has('ArrowUp')) ? 1 : 0) - ((k.has('KeyS') || k.has('ArrowDown')) ? 1 : 0);
@@ -56,7 +57,7 @@ export class Input {
       const b = (i) => !!(p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > 0.4));
       const was = (i) => !!this.padPrev[i];
       const edge = (i) => b(i) && !was(i);
-      const ax = dz(p.axes[0] || 0), ay = -dz(p.axes[1] || 0);
+      const ax = dz(p.axes[0] || 0, this.deadzone), ay = -dz(p.axes[1] || 0);
       rx = dz(p.axes[2] || 0); ry = -dz(p.axes[3] || 0);
       const any = Math.abs(ax) + Math.abs(ay) > 0.2 || p.buttons.some((x) => x.pressed);
       if (any) this.lastDevice = 'gamepad';
@@ -87,6 +88,7 @@ export class Input {
       this.padPrev = p.buttons.map((x) => x.pressed || x.value > 0.4);
       this.padName = p.id;
     }
+    f.sens = this.sens;
     f.steer = clamp(steer, -1, 1); f.pitch = clamp(pitch, -1, 1); f.jump = jump; f.boost = boost; f.brake = brake;
     f.grab = grab; f.tweak = !!tweak; f.rx = rx; f.ry = ry; f.look = look;
     this.pressed.clear();

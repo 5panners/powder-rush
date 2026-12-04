@@ -2,6 +2,20 @@
 // with an "in the air" filter, and a speech-synthesis commentator.
 import { Techno } from './music.js';
 
+// notes in Hz, blasts as [start, length] in seconds
+const HORNS = {
+  pickup: [
+    { notes: [415, 523], blasts: [[0, 0.16], [0.26, 0.28]] },               // beep, beeeep
+    { notes: [350, 440], blasts: [[0, 0.75]] },                             // one long lean on it
+    { notes: [466, 587], blasts: [[0, 0.09], [0.16, 0.09], [0.32, 0.2]] },  // three quick pips
+  ],
+  semi: [
+    { notes: [147, 185, 233], blasts: [[0, 1.3]] },                         // one long deep blast
+    { notes: [130, 165, 196], blasts: [[0, 0.4], [0.62, 0.85]] },           // blaat, blaaaat
+    { notes: [175, 220, 277], blasts: [[0, 0.95]] },                        // higher three-chime
+  ],
+};
+
 export class Audio {
   constructor() {
     this.ctx = null; this.vol = { master: 0.8, music: 0.5, sfx: 0.9, voice: 0.8, drone: 1 }; this.beat = 'speed';
@@ -18,6 +32,7 @@ export class Audio {
     // limiter: lets the music sit loud without the kick clipping
     const limit = ctx.createDynamicsCompressor(); limit.threshold.value = -5; limit.knee.value = 3; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.12;
     this.musicFilter.connect(limit); limit.connect(this.master);
+    this.buildEcho(ctx);
     this.applyVolumes();
     // noise buffer
     const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
@@ -28,6 +43,22 @@ export class Audio {
     this.crunch = loop('lowpass', 500, 1.2);     // powder / rumble
     this.scrape = loop('highpass', 3500, 0.7);   // ice and skids
     this.wind = loop('bandpass', 400, 0.6);
+  }
+
+  // the tunnel echo: a slapping repeat and a long hard-walled tail. Silent until a rider is inside
+  buildEcho(ctx) {
+    const send = (this.echo = ctx.createGain()); send.gain.value = 0;
+    this.sfx.connect(send);
+    const music = ctx.createGain(); music.gain.value = 0.22; this.musicFilter.connect(music); music.connect(send);
+    const delay = ctx.createDelay(1); delay.delayTime.value = 0.17;
+    const damp = ctx.createBiquadFilter(); damp.type = 'lowpass'; damp.frequency.value = 3200;
+    const again = ctx.createGain(); again.gain.value = 0.52;
+    send.connect(delay); delay.connect(damp); damp.connect(again); again.connect(delay);
+    const slap = ctx.createGain(); slap.gain.value = 0.75; damp.connect(slap); slap.connect(this.master);
+    const len = Math.floor(ctx.sampleRate * 2.2), ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+    const hall = ctx.createConvolver(); hall.buffer = ir;
+    const wet = ctx.createGain(); wet.gain.value = 0.7; send.connect(hall); hall.connect(wet); wet.connect(this.master);
   }
 
   applyVolumes() {
@@ -42,17 +73,18 @@ export class Audio {
     const ground = st.mode === 'ground', air = st.mode === 'air';
     const surf = st.surface;
     const k = (x) => Math.min(1, Math.max(0, x));
-    this.board.g.gain.setTargetAtTime(ground ? k(sp / 25) * (0.25 + Math.abs(st.edge) * 0.4) : 0, t, 0.05);
-    this.board.fl.frequency.setTargetAtTime(600 + sp * 40 + Math.abs(st.edge) * 900, t, 0.1);
+    this.board.g.gain.setTargetAtTime(ground ? k(sp / 25) * (0.25 + Math.abs(st.edge) * 0.4 + (st.carve || 0) * 0.35) : 0, t, 0.05);
+    this.board.fl.frequency.setTargetAtTime(600 + sp * 40 + Math.abs(st.edge) * 900 + (st.carve || 0) * 1600, t, 0.1);
     this.crunch.g.gain.setTargetAtTime(ground ? k(sp / 20) * (surf === 'powder' ? 0.8 : 0.18) : 0, t, 0.06);
     this.scrape.g.gain.setTargetAtTime(ground ? k(((st.skid || 0) / 25) + (surf === 'ice' ? sp / 40 : 0)) * 0.35 : st.mode === 'rail' ? 0.25 : 0, t, 0.04);
     this.scrape.fl.frequency.setTargetAtTime(st.mode === 'rail' ? 5200 : 3200, t, 0.1);
     this.wind.g.gain.setTargetAtTime(k(sp / 35) * (air ? 0.55 : 0.3), t, 0.15);
     this.wind.fl.frequency.setTargetAtTime(250 + sp * 18, t, 0.2);
     this.musicFilter.frequency.setTargetAtTime(air ? 900 : 18000, t, air ? 0.15 : 0.3);
+    this.echo.gain.setTargetAtTime(st.tunnel ? 1 : 0, t, st.tunnel ? 0.08 : 0.2);
   }
 
-  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); this.drone(0); }
+  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; this.echo.gain.setTargetAtTime(0, t, 0.1); for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); this.drone(0); }
 
   // the quadcopter's whine: two slightly detuned motor tones, `near` 0..1, `pan` -1..1, `effort` 0..1
   drone(near, pan = 0, effort = 0) {
@@ -70,6 +102,41 @@ export class Audio {
     this.quad.g.gain.setTargetAtTime(near * 0.14 * this.vol.drone, t, 0.12);
     this.quad.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     for (const q of this.quad.oscs) q.o.frequency.setTargetAtTime(q.hz * (1 + effort * 0.35), t, 0.2);
+  }
+
+  // A vehicle's horn: pick-ups beep, semis blow air horns, each with a few voices picked at random.
+  // `pan` -1..1, `near` 0..1. Returns how long it sounds, so the caller never overlaps two.
+  horn(kind, pan = 0, near = 1) {
+    if (!this.ctx) return 0;
+    const voices = HORNS[kind] || HORNS.pickup, voice = voices[Math.floor(Math.random() * voices.length)];
+    const c = this.ctx, t = c.currentTime, air = kind === 'semi';
+    const out = c.createGain(), tone = c.createBiquadFilter(), p = c.createStereoPanner();
+    out.gain.value = near * 2.6; tone.type = 'lowpass'; tone.frequency.value = air ? 1500 : 2600; tone.Q.value = 0.8; p.pan.value = Math.max(-1, Math.min(1, pan));
+    // driven hard into its own limiter: loud and brassy without clipping the rest of the mix
+    const limit = c.createDynamicsCompressor(); limit.threshold.value = -4; limit.knee.value = 2; limit.ratio.value = 20; limit.attack.value = 0.003; limit.release.value = 0.15;
+    tone.connect(out); out.connect(limit); limit.connect(p); p.connect(this.sfx);
+    let end = 0;
+    for (const [at, dur] of voice.blasts) {
+      const g = c.createGain(), from = t + at, rise = air ? 0.09 : 0.015, fall = air ? 0.22 : 0.04;
+      g.gain.setValueAtTime(0.0001, from);
+      g.gain.exponentialRampToValueAtTime((air ? 0.34 : 0.22) / voice.notes.length * 1.6, from + rise);
+      g.gain.setValueAtTime((air ? 0.34 : 0.22) / voice.notes.length * 1.6, from + dur);
+      g.gain.exponentialRampToValueAtTime(0.0001, from + dur + fall);
+      g.connect(tone);
+      for (const f of voice.notes) for (const detune of [-6, 6]) {
+        const o = c.createOscillator(); o.type = air ? 'sawtooth' : 'square'; o.detune.value = detune;
+        // an air horn swells up to pitch as the pressure arrives
+        o.frequency.setValueAtTime(air ? f * 0.94 : f, from); if (air) o.frequency.exponentialRampToValueAtTime(f, from + 0.16);
+        o.connect(g); o.start(from); o.stop(from + dur + fall + 0.02);
+      }
+      if (air) {   // the hiss of the air itself
+        const s = c.createBufferSource(), f = c.createBiquadFilter(), ng = c.createGain();
+        s.buffer = this.noise; s.loop = true; f.type = 'bandpass'; f.frequency.value = 1100; f.Q.value = 0.7; ng.gain.value = 0.35;
+        s.connect(f); f.connect(ng); ng.connect(g); s.start(from, Math.random()); s.stop(from + dur + fall);
+      }
+      end = Math.max(end, at + dur + fall);
+    }
+    return end;
   }
 
   hit(freq, dur, vol, type = 'sine', sweep = 0) {

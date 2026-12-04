@@ -80,14 +80,16 @@ export class Trails {
     const len = Math.sqrt(dd), tx = dx / len, tz = dz / len;
     // how far the board is turned away from the way it is travelling: sliding sideways scrapes wide
     const across = Math.abs(Math.sin(st.yaw) * tz - Math.cos(st.yaw) * tx);
-    const skid = Math.min(1, Math.max(0, across - 0.12) * 1.8);
+    const carve = st.carve || 0;
+    const skid = Math.min(1, Math.max(0, across - 0.12) * 1.8) * (1 - carve);
     // which way the path is bending, signed toward the ribbon's +u side
     const bend = prev.edge ? (prev.tx * tz - prev.tz * tx) : 0;
-    const turn = Math.max(-1, Math.min(1, -bend * 14)) * Math.min(1, Math.abs(st.edge || 0) * 1.5);
+    const turn = Math.max(-1, Math.min(1, -bend * (14 + 30 * carve))) * Math.min(1, Math.abs(st.edge || 0) * 1.5);
     const soft = st.surface === 'powder' ? 1 : st.surface === 'ice' ? 0 : 0.5;
     // ribbon is wider than the groove so the berms have room
-    const half = width * (0.85 + soft * 0.35 + skid * 1.5 - Math.abs(turn) * 0.1);
-    const strength = st.surface === 'ice' ? 0.4 : 0.85 + soft * 0.3;
+    // a carve is a thin, deep, clean cut
+    const half = width * (0.85 + soft * 0.35 + skid * 1.5 - Math.abs(turn) * 0.1) * (1 - 0.35 * carve);
+    const strength = (st.surface === 'ice' ? 0.4 : 0.85 + soft * 0.3) * (1 + 0.6 * carve);
 
     // corner 0 is on (-tz, tx), corner 1 on (tz, -tx), which is the +u side
     const lx = st.x - tz * half, lz = st.z + tx * half, rx = st.x + tz * half, rz = st.z - tx * half;

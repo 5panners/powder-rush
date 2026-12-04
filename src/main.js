@@ -32,7 +32,7 @@ const QUALITY = {
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8, drone: 1 }, beat: 'speed', units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8, drone: 1 }, beat: 'speed', units: 'kmh', rumble: 1, hud: 'full', cam: 0, steerSens: 1, keyRate: 1, stickDz: 0.14 };
 
 // Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
 // and grading never touch (and re-resolve) a multisampled image.
@@ -64,6 +64,14 @@ const GRADE = {
     float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
     void main(){
       vec4 c = texture2D(tDiffuse, vUv);
+      // sharpen, held within the neighbours' range so edges never ring
+      {
+        vec2 px = vec2(dFdx(vUv.x), dFdy(vUv.y));
+        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb, s = texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb;
+        vec3 e = texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb, w = texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb;
+        vec3 lo = min(c.rgb, min(min(n, s), min(e, w))), hi = max(c.rgb, max(max(n, s), max(e, w)));
+        c.rgb = clamp(c.rgb + (c.rgb * 4.0 - n - s - e - w) * 0.16, lo, hi);
+      }
       // speed: edges smear toward the centre with a little colour fringing
       if (uSpeed > 0.01) {
         vec2 dir = vUv - 0.5;
@@ -219,6 +227,7 @@ class App {
     if (this.world) { this.scene.remove(this.world.terrain.group, this.world.peaks, this.world.props.group); this.world.terrain.group.traverse((o) => o.geometry?.dispose()); this.world.props.group.traverse((o) => o.geometry?.dispose()); for (const p of this.world.props.proxies) p.geometry.dispose(); this.world.props.screens.dispose(); }
     const t0 = performance.now();
     const track = new Track(def);
+    this.sky.override = def.light || null;
     const terrain = new Terrain(track, this.shared);
     const peaks = buildPeaks(track, makeNoise2D(def.seed + 5), mulberry32(def.seed + 3));
     this.scene.add(terrain.group, peaks);
@@ -304,6 +313,11 @@ class App {
     }
     bind('beatSel', () => this.profile.beat, (v) => { this.profile.beat = v; this.audio.setBeat(v); });
     bind('unitSel', () => this.profile.units, (v) => { this.profile.units = v; this.hud.units = v; });
+    for (const [id, key, prop, fmt] of [['steerSens', 'steerSens', 'sens', (v) => `${Math.round(v * 100)}%`], ['keyRate', 'keyRate', 'keyRate', (v) => `${Math.round(v * 100)}%`], ['stickDz', 'stickDz', 'deadzone', (v) => `${Math.round(v * 100)}%`]]) {
+      const apply = (v) => { this.input[prop] = +v; $(id + 'Val').textContent = fmt(+v); };
+      bind(id, () => this.profile[key], (v) => { this.profile[key] = +v; apply(v); });
+      apply(this.profile[key]);
+    }
     bind('rumbleSel', () => String(this.profile.rumble), (v) => { this.profile.rumble = +v; this.input.rumbleScale = +v; this.input.rumble(0.6, 0.6, 200); });
     bind('hudSel', () => this.profile.hud, (v) => { this.profile.hud = v; this.hud.minimal = v === 'minimal'; });
     // private rooms
@@ -439,7 +453,7 @@ class App {
       $('resNext').disabled = race.role !== 'offline';
       this.show('results');
       if (race.role === 'host') setTimeout(() => { if (this.race === race) this.net.raceOver(); }, 9000);
-    }, 3500);
+    }, 6000);     // time to ride into the arena and see the finish first
   }
 
   // ---------- online ----------
@@ -537,6 +551,28 @@ class App {
     if (m.back) { if (this.screen === 'pause') this.setPaused(false); else if (this.screen !== 'title' && this.screen !== 'results' && this.screen !== 'lobby') { const back = root.querySelector('[data-act="back"]'); if (back) back.click(); } }
   }
 
+  // A shader, mesh or texture costs a hitch the first time it is drawn. Draw everything once while the
+  // race is still being introduced: hidden things shown, nothing culled, each level of detail in turn.
+  warmUp() {
+    const hidden = [], culled = [], chunks = this.world?.terrain.chunks || [], firs = [];
+    this.scene.traverse((o) => {
+      if (!o.visible && !o.isLight) { hidden.push(o); o.visible = true; }
+      if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+      if (o.userData.fir) firs.push(o);
+    });
+    const chunkWas = chunks.map((c) => c.mesh.geometry), firWas = firs.map((o) => [o.geometry, o.material]);
+    for (const lod of [2, 1, 0]) {
+      for (const c of chunks) c.mesh.geometry = c.lods[lod];
+      for (const o of firs) { const f = o.userData.fir; o.geometry = lod ? f.low : f.full; o.material = lod ? f.lowMat : f.fullMat; }
+      this.composer.render();
+    }
+    this.props?.screens.warm(this.renderer, this.scene); // the TV feed draws to a target of its own
+    chunks.forEach((c, i) => { c.mesh.geometry = chunkWas[i]; });
+    firs.forEach((o, i) => { [o.geometry, o.material] = firWas[i]; });
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
+  }
+
   // ---------- main loop ----------
   async start() {
     await this.loadTrack('glacier');
@@ -573,7 +609,7 @@ class App {
           const panel = this.screen === 'results' && document.querySelector('#results .panel').getBoundingClientRect();
           this.chase.finish(dt, L.st, L.model.head, race.track, panel ? Math.min(0.6, panel.right / Math.max(1, window.innerWidth)) : 0);
         }
-        else { if (this.chase.wasFly || this.chase.done) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : 0 }); }
+        else { if (this.chase.wasFly || this.chase.done) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : Math.min(1, L.st.padT || 0) * 0.7 }); }
         this.chase.wasFly = race.phase === 'grid' && race.raceTime < -3.6;
         // rivals that pass through the camera fade out instead of filling the screen
         const cp = this.camera.position;
@@ -624,15 +660,19 @@ class App {
     this.sky.update(dt, this.camera, focus);
     this.props.setNight(this.sky.night);
     this.renderer.toneMappingExposure = this.sky.exposure;
-    const pl = this.sky.hemi.color.clone().multiplyScalar(this.sky.hemi.intensity * 0.75).add(this.sky.sun.color.clone().multiplyScalar(this.sky.sun.intensity * 0.22));
+    const pl = (this._pl || (this._pl = this.sky.hemi.color.clone())).copy(this.sky.hemi.color).multiplyScalar(this.sky.hemi.intensity * 0.75);
+    const sunPart = (this._sunPart || (this._sunPart = this.sky.sun.color.clone())).copy(this.sky.sun.color).multiplyScalar(this.sky.sun.intensity * 0.22);
+    pl.add(sunPart);
     pl.multiplyScalar(1 + this.sky.night * 1.5); // thrown snow must not read darker than the snow it came from
-    this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);
+    this.partLight = pl; this.particles.snow.uniforms.uLight.value.copy(pl); this.particles.fallU.uLight.value.copy(pl).multiplyScalar(1.1);   // both copy: pl is reused
     this.particles.update(dt, this.camera.position, this.weather, this.time);
     this.world?.terrain.update(this.camera.position, this.q.lod);
+    this.props?.canyon?.update(this.time, this.camera, this.sky, this.race ? this.race.raceTime : this.time);
     this.props?.updateTrees(this.camera.position, this.q.lod * (this.profile.treeDist || 1));
     this.grade.uniforms.uTime.value = this.time; this.grade.uniforms.uNight.value = this.sky.night;
     this.updateLensFx(dt);
     this.props?.screens.update(dt, this.renderer, this.scene, this.camera, this.race);
+    if (this.race && this.warmed !== this.race) { this.warmed = this.race; this.warmUp(); }
     this.composer.render();
     this.adaptResolution(dt);
   }
@@ -678,8 +718,9 @@ class App {
     if (this.profile.res !== 'auto') return;
     let s = this.dynScale;
     this.upWait = Math.max(0, (this.upWait || 0) - 2);
-    if (this.frameAvg > 21 && s > 0.6) { s -= 0.1; this.upBackoff = Math.min(120, (this.upBackoff || 5) * 2); this.upWait = this.upBackoff; }
-    else if (this.frameAvg < 17.6 && s < 1 && !this.upWait) s += 0.05;
+    this.slowRuns = this.frameAvg > 21 ? (this.slowRuns || 0) + 1 : 0;
+    if (this.slowRuns >= 2 && s > 0.6) { this.slowRuns = 0; s -= 0.1; this.upBackoff = Math.min(120, (this.upBackoff || 5) * 2); this.upWait = this.upBackoff; }
+    else if (this.frameAvg < 17.6 && s < 1 && !this.upWait) { s += 0.1; this.upWait = 8; }
     s = Math.round(Math.max(0.6, Math.min(1, s)) * 100) / 100;
     if (s !== this.dynScale) { this.dynScale = s; this.renderer.setPixelRatio(this.basePR * s); this.resize(); }
   }

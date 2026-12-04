@@ -121,9 +121,11 @@
       <h3>Display</h3>
       <div class="row"><label>Speed <select id="unitSel"><option value="kmh">km/h</option><option value="mph">mph</option></select></label><label>Rumble <select id="rumbleSel"><option value="1">On</option><option value="0.5">Low</option><option value="0">Off</option></select></label><label>HUD <select id="hudSel"><option value="full">Full</option><option value="minimal">Minimal</option></select></label></div>
       <h3>Controls</h3>
+      <div class="row"><label><span>Steering sensitivity <b id="steerSensVal"></b></span><input type="range" id="steerSens" min="0.5" max="1.8" step="0.05" /></label><label><span>Keyboard steering response <b id="keyRateVal"></b></span><input type="range" id="keyRate" min="0.4" max="2.5" step="0.1" /></label><label><span>Gamepad stick dead zone <b id="stickDzVal"></b></span><input type="range" id="stickDz" min="0.04" max="0.3" step="0.01" /></label></div>
       <table class="controls">
         <tr><th>Action</th><th>Gamepad</th><th>Keyboard</th></tr>
         <tr><td>Steer / carve</td><td>Left stick</td><td>A / D, ← / →</td></tr>
+        <tr><td>Carve (fast and clean)</td><td>Hold the stick steady in a turn</td><td>Hold A or D in a turn</td></tr>
         <tr><td>Tuck · Lean forward</td><td>Stick down · up</td><td>S · W</td></tr>
         <tr><td>Charge + jump</td><td>A / Cross (hold, release)</td><td>Space</td></tr>
         <tr><td>Spin · Flip (air)</td><td>Stick left/right · up/down</td><td>A/D · W/S</td></tr>

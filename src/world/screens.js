@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { fmtTime } from '../util/math.js';
 
-const FEED_W = 640, FEED_H = 360, FEED_HZ = 15, VIEW_DIST = 320;
+// the live picture costs a second drawing of the whole scene: small, not too often, and only from close by
+const FEED_W = 480, FEED_H = 270, FEED_HZ = 8, VIEW_DIST = 220;
 
 const SHADER = {
   vertexShader: `varying vec2 vUv; varying float vFogD;
@@ -85,6 +86,7 @@ export class Screens {
 
   build(group) {
     const t = this.track, L = t.L;
+    if (t.canyon) return this.screen(group, L + 92, 0, 0, 34, 8, 110);
     this.screen(group, 62, -1, 9, 12, 4.5, 70);
     t.checkpoints.forEach((s, i) => this.screen(group, s + 8, i % 2 ? 1 : -1, 9, 10, 4.5, 60));
     this.screen(group, L + 92, 0, 0, 34, 8, 110); // the big one beyond the finish line
@@ -180,13 +182,24 @@ export class Screens {
     this.direct(dt, race);
     if (this.tFeed > 0) return;
     this.tFeed = 1 / FEED_HZ;
+    this.film(renderer, scene);
+    this.uniforms.uLive.value = 1;
+  }
+
+  // the first picture into the feed makes the GPU prepare every material again: get that over before the race
+  warm(renderer, scene) {
+    this.cam.position.copy(this.faces[0].pos); this.cam.lookAt(this.cam.position.x, this.cam.position.y, this.cam.position.z - 100);
+    this.film(renderer, scene);
+    this.snap = true;
+  }
+
+  film(renderer, scene) {
     const shadowAuto = renderer.shadowMap.autoUpdate, target = renderer.getRenderTarget();
     renderer.shadowMap.autoUpdate = false;                 // reuse this frame's shadows
     for (const f of this.faces) f.face.visible = false;    // a screen can't film itself
     renderer.setRenderTarget(this.rt); renderer.clear(); renderer.render(scene, this.cam);
     for (const f of this.faces) f.face.visible = true;
     renderer.setRenderTarget(target); renderer.shadowMap.autoUpdate = shadowAuto;
-    this.uniforms.uLive.value = 1;
   }
 
   dispose() { this.rt.dispose(); this.overTex.dispose(); }

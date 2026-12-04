@@ -112,7 +112,7 @@ export class Drone {
       // it holds a lead measured from the rider (not a position of its own), so it cannot be overtaken by speed
       if (grid) { this.s = damp(this.s, wantS, 3, dt); this.off = this.s - st.s; }
       else { this.off = damp(this.off, wantS - st.s, 1.4, dt); this.s = st.s + this.off; }
-      const W = Math.max(4, track.widthAt(this.s) - 4);
+      const W = track.canyon ? Math.max(0.5, track.widthAt(this.s) - 2.2) : Math.max(4, track.widthAt(this.s) - 4);
       this.d = damp(this.d, clamp(wantD, -W, W), 2, dt);
       const over = grid ? 0 : this.clearance(track, this.s);
       this.alt = damp(this.alt, grid ? 4.2 : 6.5 + over * 6, over > 0.1 ? 4 : 1.6, dt);

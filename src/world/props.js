@@ -11,11 +11,13 @@ import { Screens } from './screens.js';
 import { bakeStatic } from './bake.js';
 import { Crowd } from './crowd.js';
 import { buildFinishArena } from './finish.js';
+import { buildCanyon } from './canyon.js';
+import { buildBoostPads } from '../fx/pads.js';
 
 // Spruce foliage, painted once: a snow-laden bough (left three quarters) and a solid dark needle patch
 // (right quarter) for the trunk and the shaded core.
 let boughTex = null;
-function boughTexture() {
+export function boughTexture() {
   if (boughTex) return boughTex;
   const rand = mulberry32(4242);
   const S = 512, c = document.createElement('canvas'); c.width = S; c.height = S; const x = c.getContext('2d');
@@ -53,7 +55,7 @@ function boughTexture() {
 }
 
 // Spruce: whorls of drooping boughs (textured cards with a raised spine) around a dark core.
-function treeGeometry(rand, tint) {
+export function treeGeometry(rand, tint) {
   const pos = [], nor = [], uv = [], col = [];
   const vert = (p, n, u, v, shade) => { pos.push(p[0], p[1], p[2]); nor.push(n[0], n[1], n[2]); uv.push(u, v); col.push(shade * tint[0], shade * tint[1], shade * tint[2]); };
   const quad = (a, b, c, d) => { for (const k of [a, b, c, a, c, d]) vert(...k); };
@@ -100,7 +102,7 @@ function treeGeometry(rand, tint) {
 }
 
 // Distant spruce: four plain tiers, a tenth of the triangles.
-function treeLowGeometry(hue) {
+export function treeLowGeometry(hue) {
   const parts = [];
   for (let i = 0; i < 4; i++) {
     const t = i / 4, r = 2.5 * (1 - t * 0.8) + 0.2, h = 3.0 - t * 0.9, base = 1.4 + i * 2.25;
@@ -171,8 +173,7 @@ export class Props {
     this.buildTrees();
     for (const [x, z, r] of this.village.colliders) { const key = this.hashKey(x, z); if (!this.treeHash.has(key)) this.treeHash.set(key, []); this.treeHash.get(key).push([x, z, r]); }
     this.buildRocks();
-    this.buildMarkers();
-    this.buildKickerLights();
+    if (!track.canyon) { this.buildMarkers(); this.buildKickerLights(); }
     this.buildRails();
     this.buildPads();
     this.buildStart();
@@ -182,7 +183,8 @@ export class Props {
     this.balloons = new Balloons(track, this.group);
     this.nightLights.push({ mat: this.village.lampMat, day: 0.25, night: 7 });
     this.windU = { uTime: { value: 0 } };
-    buildDressing(track, this.group, this.windU);
+    if (!track.canyon) buildDressing(track, this.group, this.windU);
+    else this.canyon = buildCanyon(track, this.group, this);
     for (const a of this.animated) a.obj.userData.dynamic = true;
     this.baked = bakeStatic(this.group, new Set([...(this.startLights || []), ...this.nightLights.map((l) => l.mat)]));
   }
@@ -212,8 +214,9 @@ export class Props {
       const px = x + (rand() - 0.5) * step * 0.9, pz = z + (rand() - 0.5) * step * 0.9;
       const s = t.gridAt(t.S, px, pz), d = t.gridAt(t.D, px, pz);
       const e = Math.abs(d) - t.widthAt(s);
-      if (e < 7 + rand() * 6) continue;
+      if (e < (t.openness(s) > 0.05 ? 16.5 : 7) + rand() * 6) continue;   // canyon trees stand back on the rim
       if (s < -40 && e < 30) continue;
+      if (t.canyon && e > 48 && s > 60 && s < t.L - 90) continue;           // never seen from down in the canyon
       if (this.village.blocks(px, pz) || this.screens.keepOut.some(([a, b, r]) => (px - a) ** 2 + (pz - b) ** 2 < r * r)) continue;
       const dens = t.noise(px / 140, pz / 140) * 0.5 + 0.5 + (e < 40 ? 0.25 : 0) - smoothstep(150, 230, e) * 0.5;
       if (dens < 0.62 - t.def.trees * 0.12) continue;
@@ -283,13 +286,13 @@ export class Props {
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
-    const n0 = Math.floor(900 * t.def.rocks);
+    const n0 = Math.floor(900 * t.def.rocks * (t.canyon ? 0.3 : 1));
     const im = new THREE.InstancedMesh(g, mat, n0);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pp = new THREE.Vector3();
     let c = 0;
     for (let i = 0; i < n0 * 4 && c < n0; i++) {
       const s = t.sMin + rand() * (t.sMax - t.sMin), side = rand() < 0.5 ? -1 : 1;
-      const d = side * (t.widthAt(s) + 6 + rand() * 180);
+      const d = side * (t.widthAt(s) + (t.openness(s) > 0.05 ? 18 : 6) + rand() * 180);
       const pt = t.pointSD(s, d); const h = t.heightAt(pt.x, pt.z); const nn = t.normalAt(pt.x, pt.z);
       if (nn.y > 0.93 && rand() < 0.7) continue;
       const size = 0.8 + Math.pow(rand(), 3) * 7;
@@ -374,28 +377,9 @@ export class Props {
 
   buildPads() {
     const t = this.track;
-    const tex = canvasTex(64, 128, (c, w, h) => {
-      c.fillStyle = 'rgba(0,0,0,0)'; c.clearRect(0, 0, w, h);
-      for (let i = 0; i < 3; i++) {
-        const y = 10 + i * 40; c.strokeStyle = 'rgba(120,230,255,1)'; c.lineWidth = 9; c.lineCap = 'round';
-        c.beginPath(); c.moveTo(8, y + 28); c.lineTo(w / 2, y); c.lineTo(w - 8, y + 28); c.stroke();
-      }
-    });
-    tex.wrapT = THREE.RepeatWrapping;
-    this.padMats = [];
+    this.animatePads = buildBoostPads(t, this.group);
     for (const pad of t.pads) {
-      const segs = 24, pos = [], uv = [], idx = [];
-      for (let i = 0; i <= segs; i++) for (const side of [-1, 1]) {
-        const s = pad.s0 + (pad.len * i) / segs; const p = t.pointSD(s, pad.d + side * pad.w);
-        pos.push(p.x, t.heightAt(p.x, p.z) + 0.05, p.z); uv.push(side < 0 ? 0 : 1, (i / segs) * (pad.len / 6));
-      }
-      for (let i = 0; i < segs; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
-      g.computeVertexNormals();
-      const tx = tex.clone(); tx.needsUpdate = true; tx.wrapT = THREE.RepeatWrapping;
-      const mat = new THREE.MeshBasicMaterial({ map: tx, transparent: true, depthWrite: false, color: 0xffffff, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4 });
-      this.padMats.push(tx);
-      const mesh = new THREE.Mesh(g, mat); mesh.renderOrder = 2; this.group.add(mesh);
+      if (t.canyon) continue;
       // ice chute side walls
       const wallMat = new THREE.MeshStandardMaterial({ color: 0xaee6ff, roughness: 0.1, metalness: 0.1, transparent: true, opacity: 0.55 });
       for (const side of [-1, 1]) {
@@ -411,6 +395,9 @@ export class Props {
     return canvasTex(512, Math.round((512 * h) / w), (c, W, H) => {
       c.fillStyle = bg; c.fillRect(0, 0, W, H);
       c.fillStyle = fg; c.font = `800 ${Math.round(H * 0.55)}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      // narrow gates (the canyon slot) shrink the lettering so the whole word fits
+      const tw = c.measureText(text).width;
+      if (tw > W * 0.78) c.font = `800 ${Math.floor((H * 0.55 * W * 0.78) / tw)}px system-ui, sans-serif`;
       c.fillText(text, W / 2, H / 2 + 2);
     });
   }
@@ -460,7 +447,8 @@ export class Props {
 
   buildStart() {
     const t = this.track;
-    this.gate(0, 'POWDER RUSH', '#1f5fd1', t.widthAt(0) - 2, 8.5, true);
+    this.gate(0, 'POWDER RUSH', '#1f5fd1', t.widthAt(0) - (t.canyon ? 0.8 : 2), 8.5, true);
+    if (t.canyon) return;
     // start hut
     this.chalet(t.pointSD(-20, -t.widthAt(-20) + 4), 0.9);
     this.chalet(t.pointSD(-35, t.widthAt(-35) - 5), 1.0);
@@ -477,7 +465,7 @@ export class Props {
 
   buildCheckpoints() {
     const t = this.track;
-    t.checkpoints.forEach((s, i) => this.gate(s, `CHECKPOINT ${i + 1}`, '#e0412f', t.widthAt(s) + 1, 6, false));
+    t.checkpoints.forEach((s, i) => this.gate(s, `CHECKPOINT ${i + 1}`, '#e0412f', t.widthAt(s) + (t.canyon ? -0.25 : 1), 6, false));
   }
 
   chalet(p, scale = 1) {
@@ -565,7 +553,7 @@ export class Props {
 
   update(dt, time, cheer = 0, camera = null) {
     this.windU.uTime.value = time;
-    for (const tx of this.padMats) tx.offset.y -= dt * 1.8;
+    this.animatePads(time, camera);
     for (const a of this.animated) if (a.type === 'flag') a.obj.rotation.y = a.base + Math.sin(time * 3 + a.ph) * 0.35;
     this.cableCar.update(dt || 0, time);
     this.balloons.update(dt || 0, time, camera);

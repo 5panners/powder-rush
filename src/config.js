@@ -60,6 +60,10 @@ export const TRACKS = [
     desc: 'Night-first bowl run with lit kickers under the aurora.', features: 1.3 },
   { id: 'station', name: 'Station Rush', seed: 5531, length: 2400, width: 30, slope: 14, curvy: 0.7, trees: 1.0, rocks: 0.8, tod: 'dawn',
     desc: 'Resort run under the gondola into the village square.', features: 1.15 },
+  { id: 'canyon', name: 'Wraith Canyon', seed: 6643, length: 2145, width: 10, slope: 13, curvy: 0.6, trees: 0.9, rocks: 0.8, tod: 'golden',
+    desc: 'Tight slot canyon: overhangs, log jumps, a white-water leap, a 12 m cliff, a frozen pond and a triple tunnel.', features: 1, canyon: true,
+    // the sun stands higher and straighter down the course here, so it reaches between the walls
+    light: { el: 0.98, az: 0.1, mist: 0.003, fill: 1.25, mistTop: 3, bounce: 0x8a6f66 } },
 ];
 
 export const TOD_PRESETS = [
@@ -85,6 +89,8 @@ export const PHYS = {
   boostRef: 27,          // m/s used to cap boost speed
   boostCap: 1.25, superCap: 1.38,
   boostDrain: 25,        // units / s
+  padBoost: 0.15,        // share of current speed a boost pad adds
+  padFeed: 0.4,          // seconds over which it is added, so it pushes rather than jolts
   maxSpeed: 46,          // validation cap, m/s
   respawnTime: 1.2,
 };
