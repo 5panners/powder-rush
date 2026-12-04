@@ -1,8 +1,10 @@
-// Web Audio: board-on-snow synth per surface, wind, landings, boost, UI, a generative music loop
+// Web Audio: board-on-snow synth per surface, wind, landings, boost, UI, speed-reactive techno
 // with an "in the air" filter, and a speech-synthesis commentator.
+import { Techno } from './music.js';
+
 export class Audio {
   constructor() {
-    this.ctx = null; this.vol = { master: 0.8, music: 0.5, sfx: 0.9, voice: 0.8 };
+    this.ctx = null; this.vol = { master: 0.8, music: 0.5, sfx: 0.9, voice: 0.8, drone: 1 }; this.beat = 'speed';
     this.lastSpeak = 0;
   }
 
@@ -12,7 +14,10 @@ export class Audio {
     this.master = ctx.createGain(); this.master.connect(ctx.destination);
     this.sfx = ctx.createGain(); this.sfx.connect(this.master);
     this.musicBus = ctx.createGain(); this.musicFilter = ctx.createBiquadFilter(); this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 18000;
-    this.musicBus.connect(this.musicFilter); this.musicFilter.connect(this.master);
+    this.musicBus.connect(this.musicFilter);
+    // limiter: lets the music sit loud without the kick clipping
+    const limit = ctx.createDynamicsCompressor(); limit.threshold.value = -5; limit.knee.value = 3; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.12;
+    this.musicFilter.connect(limit); limit.connect(this.master);
     this.applyVolumes();
     // noise buffer
     const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
@@ -23,12 +28,11 @@ export class Audio {
     this.crunch = loop('lowpass', 500, 1.2);     // powder / rumble
     this.scrape = loop('highpass', 3500, 0.7);   // ice and skids
     this.wind = loop('bandpass', 400, 0.6);
-    this.musicOn = false;
   }
 
   applyVolumes() {
     if (!this.ctx) return;
-    this.master.gain.value = this.vol.master; this.sfx.gain.value = this.vol.sfx; this.musicBus.gain.value = this.vol.music * 0.5;
+    this.master.gain.value = this.vol.master; this.sfx.gain.value = this.vol.sfx; this.musicBus.gain.value = this.vol.music * 4;
   }
 
   // continuous sounds from the local rider
@@ -63,7 +67,7 @@ export class Audio {
       f.connect(g); g.connect(p); p.connect(this.sfx);
       this.quad = { g, p, oscs };
     }
-    this.quad.g.gain.setTargetAtTime(near * 0.14, t, 0.12);
+    this.quad.g.gain.setTargetAtTime(near * 0.14 * this.vol.drone, t, 0.12);
     this.quad.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     for (const q of this.quad.oscs) q.o.frequency.setTargetAtTime(q.hz * (1 + effort * 0.35), t, 0.2);
   }
@@ -122,30 +126,25 @@ export class Audio {
     }
   }
 
-  // simple generative music: kick, hats, bass and pad chords at 124 bpm
+  // the techno track (music.js); how hard it goes follows the rider
   startMusic() {
-    if (!this.ctx || this.musicOn) return;
-    this.musicOn = true;
-    const c = this.ctx, spb = 60 / 124 / 4; let step = 0, next = c.currentTime + 0.1;
-    const chords = [[57, 60, 64, 67], [53, 57, 60, 64], [48, 52, 55, 59], [55, 59, 62, 66]];
-    const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
-    const note = (f, t, d, v, type, dest) => { const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + 0.01); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g); g.connect(dest); o.start(t); o.stop(t + d + 0.05); };
-    const tick = () => {
-      if (!this.musicOn) return;
-      while (next < c.currentTime + 0.2) {
-        const bar = Math.floor(step / 16) % 4, s = step % 16, ch = chords[bar];
-        if (s % 4 === 0) { const o = c.createOscillator(), g = c.createGain(); o.frequency.setValueAtTime(140, next); o.frequency.exponentialRampToValueAtTime(40, next + 0.18); g.gain.setValueAtTime(0.7 * this.intensity, next); g.gain.exponentialRampToValueAtTime(0.001, next + 0.25); o.connect(g); g.connect(this.musicBus); o.start(next); o.stop(next + 0.3); }
-        if (s % 2 === 1) { const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(); src.buffer = this.noise; f.type = 'highpass'; f.frequency.value = 7000; g.gain.setValueAtTime(0.12 * this.intensity, next); g.gain.exponentialRampToValueAtTime(0.001, next + 0.05); src.connect(f); f.connect(g); g.connect(this.musicBus); src.start(next, Math.random()); src.stop(next + 0.06); }
-        if (s % 4 === 2) note(mtof(ch[0] - 24), next, 0.22, 0.32, 'sawtooth', this.musicBus);
-        if (s === 0) ch.forEach((m) => note(mtof(m), next, spb * 15, 0.045, 'triangle', this.musicBus));
-        if (s % 3 === 0 && this.intensity > 0.6) note(mtof(ch[(step / 3) % 4 | 0] + 12), next, 0.15, 0.05, 'square', this.musicBus);
-        next += spb; step++;
-      }
-      setTimeout(tick, 50);
-    };
-    this.intensity = 0.6; tick();
+    if (!this.ctx) return;
+    if (!this.techno) this.techno = new Techno(this.ctx, this.musicBus, this.noise);
+    this.techno.mode = this.beat; this.techno.start();
   }
-  stopMusic() { this.musicOn = false; }
+  stopMusic() { this.techno?.stop(); }
+  setBeat(mode) { this.beat = mode; if (this.techno) this.techno.mode = mode; }
+
+  // st is null when nobody is riding (grid, pause): the track drops back to its quiet layers
+  drive(st) {
+    if (!this.techno) return;
+    if (!st || st.finished) { this.techno.target = 0.12; return; }
+    let e = Math.max(0, Math.min(1, ((st.speed || 0) * 3.6 - 12) / 90));       // full power from about 100 km/h
+    if (st.boosting) e = Math.min(1, e + 0.2);
+    if (st.superT > 0) e = 1;
+    if (st.mode === 'crash') e = 0.08;
+    this.techno.target = e;
+  }
 
   say(text, force = false) {
     if (!('speechSynthesis' in window) || this.vol.voice <= 0) return;

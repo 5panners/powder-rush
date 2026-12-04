@@ -32,7 +32,7 @@ const QUALITY = {
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8 }, units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8, drone: 1 }, beat: 'speed', units: 'kmh', rumble: 1, hud: 'full', cam: 0 };
 
 // Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
 // and grading never touch (and re-resolve) a multisampled image.
@@ -135,7 +135,7 @@ class App {
     this.sky.setShadowDistance(this.profile.shadowDist);
     this.input = new Input(); this.input.rumbleOn = true; this.input.rumbleScale = this.profile.rumble;
     this.input.onPad = (id) => this.toast(`Controller connected: ${id.split('(')[0].trim()}`);
-    this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol);
+    this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol); this.audio.beat = this.profile.beat;
     // balloon burners are heard from where they are
     this.onBalloonBurn = (pos, dur, camera) => {
       const v = pos.clone().sub(camera.position), d = v.length();
@@ -173,7 +173,12 @@ class App {
   now() { return performance.now(); }
   serverNow() { return this.net ? this.net.serverNow() : Date.now(); }
   toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(this.toastT); this.toastT = setTimeout(() => t.classList.remove('show'), 2600); }
-  loadProfile() { try { return { ...DEFAULT_PROFILE, ...JSON.parse(localStorage.getItem('pr.profile') || '{}') }; } catch { return { ...DEFAULT_PROFILE }; } }
+  loadProfile() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('pr.profile') || '{}') || {}; } catch {}
+    // volumes are merged one by one so a new slider gets its default
+    return { ...DEFAULT_PROFILE, ...saved, vol: { ...DEFAULT_PROFILE.vol, ...saved.vol } };
+  }
   saveProfile() { localStorage.setItem('pr.profile', JSON.stringify(this.profile)); }
 
   applyQuality() {
@@ -292,7 +297,12 @@ class App {
     bind('shadowSel', () => String(this.profile.shadowDist), (v) => { this.profile.shadowDist = +v; this.sky.setShadowDistance(+v); });
     bind('treeSel', () => String(this.profile.treeDist), (v) => { this.profile.treeDist = +v; });
     bind('auroraSel', () => String(this.profile.aurora), (v) => { this.profile.aurora = +v; this.sky.setAurora(+v); });
-    for (const k of ['master', 'music', 'sfx', 'voice']) bind('vol' + k[0].toUpperCase() + k.slice(1), () => this.profile.vol[k], (v) => { this.profile.vol[k] = +v; this.audio.vol[k] = +v; this.audio.applyVolumes(); });
+    for (const k of ['master', 'music', 'sfx', 'voice', 'drone']) {
+      const id = 'vol' + k[0].toUpperCase() + k.slice(1), show = (v) => { $(id + 'Val').textContent = `${Math.round(v * 100)}%`; };
+      bind(id, () => this.profile.vol[k], (v) => { this.profile.vol[k] = +v; this.audio.vol[k] = +v; this.audio.applyVolumes(); show(v); });
+      show(this.profile.vol[k]);
+    }
+    bind('beatSel', () => this.profile.beat, (v) => { this.profile.beat = v; this.audio.setBeat(v); });
     bind('unitSel', () => this.profile.units, (v) => { this.profile.units = v; this.hud.units = v; });
     bind('rumbleSel', () => String(this.profile.rumble), (v) => { this.profile.rumble = +v; this.input.rumbleScale = +v; this.input.rumble(0.6, 0.6, 200); });
     bind('hudSel', () => this.profile.hud, (v) => { this.profile.hud = v; this.hud.minimal = v === 'minimal'; });
@@ -576,7 +586,7 @@ class App {
           r.model.setClose(dd < 9);
           r.model.setShadow(dd < 40);
         }
-        this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
+        this.audio.rider(L.st, dt);
         this.hud.update(race, this.camera);
       }
       this.props.update(dt, this.time, race.cheer || 0, this.camera);
@@ -607,6 +617,7 @@ class App {
       const far = v.length(), near = this.drone.root.visible ? Math.max(0, 1 - far / 80) ** 1.2 : 0;
       this.audio.drone(near, v.dot(side.setFromMatrixColumn(this.camera.matrixWorld, 0)) / Math.max(1, far) * 0.8, this.drone.effort);
     }
+    this.audio.drive(race && !this.paused && race.phase !== 'grid' && race.phase !== 'countdown' ? race.local?.st : null);
     // world systems
     const focus = race?.local ? race.local.st : this.preview ? this.previewSt : { x: this.camera.position.x, y: this.camera.position.y - 20, z: this.camera.position.z };
     this.camera.updateMatrixWorld();
