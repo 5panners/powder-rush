@@ -20,6 +20,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1424; col
 .hint { position: fixed; right: 3vw; bottom: 3vh; color: var(--mute); font-size: 13px; text-align: right; }
 .panel { background: rgba(8, 16, 32, 0.72); border: 1px solid var(--line); border-radius: 18px; padding: 22px 26px; width: min(760px, 94vw); max-height: 92vh; overflow: auto; backdrop-filter: blur(14px); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4); }
 .panel.wide { width: min(1100px, 96vw); }
+#results .panel { width: min(540px, 94vw); }   /* leaves room to see the rider's face */
 #settings .panel > .btn.primary:last-child { position: sticky; bottom: -22px; display: block; width: 100%; margin-top: 10px; background: #1b4a6b; }
 /* rider select: panel docked left, the rider stands in the open space on the right */
 .screen.side { padding: 3vh 2vw; }
@@ -108,9 +109,9 @@ th { color: var(--mute); font-weight: 600; }
 #fps { position: absolute; right: 3vw; bottom: 0.8vh; font-size: 14px; color: var(--ink); background: rgba(10, 20, 40, 0.6); padding: 2px 8px; border-radius: 6px; font-weight: 700; font-variant-numeric: tabular-nums; text-shadow: none; }
 #fps:empty { display: none; }
 #netInfo { position: absolute; left: 3vw; bottom: 2vh; font-size: 12px; color: var(--mute); font-weight: 500; }
-#finishBanner { position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%); text-align: center; }
-#finishBanner .big { font-size: 110px; font-style: italic; color: #ffe066; }
-#finishBanner .small { font-size: 24px; }
+#finishBanner { position: absolute; left: 50%; top: 13%; transform: translate(-50%, -50%); text-align: center; }
+#finishBanner .big { font-size: 68px; line-height: 1.05; font-style: italic; color: #ffe066; }
+#finishBanner .small { font-size: 20px; }
 #tags .tag { position: absolute; left: 0; top: 0; padding: 2px 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.45); border-left: 4px solid #fff; font-size: 13px; white-space: nowrap; }
 #tags .tag .m { margin-left: 6px; color: var(--mute); font-weight: 500; }
 #hud.minimal #tr #score, #hud.minimal #progress, #hud.minimal #br, #hud.minimal #feed, #hud.minimal #comboList { display: none; }

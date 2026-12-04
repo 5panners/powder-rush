@@ -234,7 +234,7 @@ class App {
     this.screen = id;
     const first = id && document.querySelector(`#${id} .btn.primary, #${id} .btn, #${id} .card`);
     if (first && this.input.lastDevice === 'gamepad') first.focus();
-    if (id === 'riders') this.showPreview(true); else this.showPreview(false);
+    if (id === 'riders') { this.previewZoom = 1; this.zoom = 1; this.showPreview(true); } else this.showPreview(false);
   }
 
   setupMenus() {
@@ -255,14 +255,14 @@ class App {
       const c = document.createElement('button'); c.className = 'card'; c.dataset.rider = r.id;
       const bar = (k) => `<span>${k}</span><i style="width:${Math.round(((r.stats[k] ?? 1) - 0.85) / 0.3 * 100)}%"></i>`;
       c.innerHTML = `<div class="sw" style="background:linear-gradient(90deg,#${r.colors.jacket.toString(16).padStart(6, '0')},#${r.colors.accent.toString(16).padStart(6, '0')})"></div><div class="nm">${r.name}</div><div class="st">${r.style}<br>Signature: ${r.signature}</div><div class="bars">${['speed', 'turn', 'air', 'accel', 'grip', 'boost'].map(bar).join('')}</div>`;
-      c.onclick = () => { this.profile.rider = r.id; this.refreshCards(); this.showPreview(true); this.audio.start(); this.audio.event({ type: 'ui', ok: true }); };
+      c.onclick = () => { this.profile.rider = r.id; this.refreshCards(); this.previewZoom = 1; this.showPreview(true); this.audio.start(); this.audio.event({ type: 'ui', ok: true }); };
       rg.appendChild(c);
     });
     const bg = $('boardGrid');
     BOARDS.forEach((b) => {
       const c = document.createElement('button'); c.className = 'card'; c.dataset.board = b.id;
       c.innerHTML = `<div class="sw" style="background:#${b.color.toString(16).padStart(6, '0')}"></div><div class="nm">${b.name}</div><div class="bars"><span>speed</span><i style="width:${b.speed * 25}%"></i><span>turn</span><i style="width:${b.turn * 25}%"></i><span>air</span><i style="width:${b.air * 25}%"></i></div>`;
-      c.onclick = () => { this.profile.board = b.id; this.refreshCards(); this.showPreview(true); };
+      c.onclick = () => { this.profile.board = b.id; this.refreshCards(); this.previewZoom = 0; this.showPreview(true); };
       bg.appendChild(c);
     });
     $('nameInput').value = this.profile.name;
@@ -329,7 +329,7 @@ class App {
     this.preview = new RiderModel(r, b);
     const p = this.world.track.centreAt(22, 0);   // below the start, so the gate is behind the camera
     this.previewHeading = p.th;
-    this.previewSt = { x: p.x, y: p.y, z: p.z, yaw: p.th, pitch: 0, roll: 0, mode: 'ground', nx: 0, ny: 1, nz: 0, edge: 0, crouch: 0.25, grab: -1, speed: 0, switch: false, spinVel: 0 };
+    this.previewSt = { showFace: true, x: p.x, y: p.y, z: p.z, yaw: p.th, pitch: 0, roll: 0, mode: 'ground', nx: 0, ny: 1, nz: 0, edge: 0, crouch: 0.25, grab: -1, speed: 0, switch: false, spinVel: 0 };
     const n = this.world.track.normalAt(p.x, p.z); this.previewSt.nx = n.x; this.previewSt.ny = n.y; this.previewSt.nz = n.z;
     this.scene.add(this.preview.root);
   }
@@ -540,7 +540,11 @@ class App {
       const L = race.local;
       if (L) {
         if (race.phase === 'grid' && race.raceTime < -3.6) this.chase.flyover(dt, race.track, this.time, L.st);
-        else { if (this.chase.wasFly) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : 0 }); }
+        else if (L.st.finished) {
+          const panel = this.screen === 'results' && document.querySelector('#results .panel').getBoundingClientRect();
+          this.chase.finish(dt, L.st, L.model.head, race.track, panel ? Math.min(0.6, panel.right / Math.max(1, window.innerWidth)) : 0);
+        }
+        else { if (this.chase.wasFly || this.chase.done) this.chase.reset(); this.chase.update(dt, L.st, race.track, { lookBack: inp.look, kick: L.st.superT > 0 ? 1 : 0 }); }
         this.chase.wasFly = race.phase === 'grid' && race.raceTime < -3.6;
         // rivals that pass through the camera fade out instead of filling the screen
         const cp = this.camera.position;
@@ -550,6 +554,7 @@ class App {
           const dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
           r.model.setFade(smoothstep(1.3, 2.3, dd)); // a short band, so the dither is rarely seen
           r.model.setDetail(dd < 25);
+          r.model.setClose(dd < 9);
           r.model.setShadow(dd < 40);
         }
         this.audio.rider(L.st, dt); this.audio.intensity = L.st.boosting ? 1 : 0.6;
@@ -559,11 +564,15 @@ class App {
       if (race.cheer) race.cheer = Math.max(0, race.cheer - dt * 0.08);
     } else if (!race && this.world) {
       if (this.preview) {
-        // the rider turns slowly in the space beside the panel
-        this.previewSt.yaw = this.previewHeading + Math.PI * 0.5 + this.time * 0.55;
+        // close up on the face after picking a rider; the whole rider, turning, after picking a board
+        this.zoom = (this.zoom ?? 1) + ((this.previewZoom ?? 1) - (this.zoom ?? 1)) * (1 - Math.exp(-5 * dt));
+        const turn = this.time * 0.55, sway = Math.sin(this.time * 0.6) * 0.45;
+        this.previewSt.portrait = this.previewZoom === 1;
+        this.previewSt.yaw = this.previewHeading + Math.PI * 0.5 + (this.previewSt.portrait ? sway : turn);
         this.preview.update(this.previewSt, dt);
         const panel = document.querySelector('#riders .panel').getBoundingClientRect();
-        this.chase.showcase(this.world.track, this.previewSt, this.previewHeading, panel.right / Math.max(1, window.innerWidth));
+        this.preview.head.getWorldPosition(this._headAt || (this._headAt = new THREE.Vector3()));
+        this.chase.showcase(this.world.track, this.previewSt, this.previewHeading, panel.right / Math.max(1, window.innerWidth), this._headAt, this.zoom);
       }
       else this.chase.flyover(dt, this.world.track, this.time, null);
       this.props.update(dt, this.time, 0, this.camera);

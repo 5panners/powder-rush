@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8"><title>Rider heads</title>
+<style>body{margin:0;background:#8fa3bd;font:12px system-ui;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+<canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+// Developer page: every rider's head. ?angle=0.5 (radians round the head)  &only=2  &race (the simple head used while racing)
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildHead } from '../rider/head.js';
+import { RIDERS } from '../config.js';
+
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.setScissorTest(true);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x8fa3bd);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x7a6a58, 0.7));
+const sun = new THREE.DirectionalLight(0xfff0dd, 1.8); sun.position.set(3, 2.5, 1.6); scene.add(sun);
+const list = q.has('only') ? q.get('only').split(',').map((i) => RIDERS[+i]) : RIDERS;
+const items = list.map((r) => { const h = buildHead(r); for (let i = 0; i < 90; i++) h.update({ mode: 'ground', showFace: !q.has('race') }, 1 / 30); return h; });
+const cam = new THREE.PerspectiveCamera(22, 1, 0.05, 20);
+window.draw = (angle = +(q.get('angle') ?? 0.5)) => {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const n = items.length, cols = n > 4 ? 4 : n, rows = Math.ceil(n / cols), w = innerWidth / cols, h = innerHeight / rows;
+  items.forEach((it, i) => {
+    const x = (i % cols) * w, y = innerHeight - (Math.floor(i / cols) + 1) * h;
+    renderer.setViewport(x, y, w, h); renderer.setScissor(x, y, w, h);
+    cam.aspect = w / h; cam.updateProjectionMatrix();
+    const d = 0.95 * Math.max(1, h / w);
+    cam.position.set(Math.cos(angle) * d, 0.06, Math.sin(angle) * d); cam.lookAt(0, 0.0, 0);
+    scene.add(it.group); renderer.render(scene, cam); scene.remove(it.group);
+  });
+};
+window.items = items;
+draw(); addEventListener('resize', () => draw());
+</script>

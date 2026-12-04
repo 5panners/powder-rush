@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { lerp, clamp } from '../util/math.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { jacketTexture, armTexture, legTexture, gaiterTexture, fabricMaterial } from './gear.js';
+import { jacketTexture, armTexture, legTexture, fabricMaterial } from './gear.js';
+import { buildHead } from './head.js';
 import { Limb, Torso, solveIK } from './body.js';
 import { posePlan, blendPose, newPose } from './pose.js';
 
@@ -79,9 +80,6 @@ export class RiderModel {
     const pants = fabricMaterial(null, { roughness: 0.8, sheen: 0.4 }); pants.color.set(c.pants);
     const plain = fabricMaterial(null, { sheen: 0.55 }); plain.color.set(c.jacket);
     const accent = new THREE.MeshStandardMaterial({ color: c.accent, roughness: 0.6, emissive: c.neon ? c.accent : 0x000000, emissiveIntensity: c.neon ? 2.2 : 0 });
-    const helmet = new THREE.MeshPhysicalMaterial({ color: c.helmet, roughness: 0.35, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.2 });
-    const skin = new THREE.MeshStandardMaterial({ color: c.skin, roughness: 0.6 });
-    const goggle = new THREE.MeshStandardMaterial({ color: 0x141418, roughness: 0.45, metalness: 0.2 });
     this.mats = { jacket, accent };
 
     // board: top sheet and base share the graphic, steel edges and sidewalls are their own material
@@ -144,32 +142,11 @@ export class RiderModel {
     this.pack.position.set(-0.19, -0.23, 0);
     this.chest.add(this.collar, this.hood, this.pack);
 
-    // head: helmet with ear pads, vents and a visor lip; goggles; gaiter pulled up to the nose
-    this.head = new THREE.Group();
-    const face = new THREE.Mesh(new THREE.SphereGeometry(0.104, 16, 12), skin); face.scale.set(1, 1.12, 0.95); face.position.y = -0.015;
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), skin); nose.position.set(0.1, -0.035, 0); nose.scale.set(1.2, 1, 0.9);
-    const soft = new THREE.Color(c.helmet).multiplyScalar(0.55).getHex();
-    const shell = [
-      [new THREE.SphereGeometry(0.142, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.58), c.helmet, V(0, 0.01, 0), null, V(1.08, 1, 1.02)],
-      [new THREE.TorusGeometry(0.13, 0.012, 6, 28), soft, V(0, -0.024, 0), E(Math.PI / 2, 0, 0), V(1.08, 1.02, 1)],
-      [new THREE.CylinderGeometry(0.155, 0.152, 0.018, 20, 1, false, -0.7, 1.4), c.helmet, V(0.005, 0.07, 0), E(0, Math.PI / 2, 0)],
-      [new THREE.SphereGeometry(1, 12, 8), soft, V(-0.01, -0.045, 0.125), null, V(0.055, 0.065, 0.03)],
-      [new THREE.SphereGeometry(1, 12, 8), soft, V(-0.01, -0.045, -0.125), null, V(0.055, 0.065, 0.03)],
-      ...[-0.05, 0, 0.05].map((z) => [new THREE.BoxGeometry(0.11, 0.012, 0.016), soft, V(-0.02, 0.143, z)]),
-    ];
-    helmet.color.set(0xffffff);
-    const helm = merged(shell, helmet);
-    const lensMat = new THREE.MeshPhysicalMaterial({ color: c.accent, roughness: 0.04, metalness: 0.9, envMapIntensity: 2.4, iridescence: 1, iridescenceIOR: 1.7, clearcoat: 1 });
-    const frame = new THREE.Mesh(new THREE.CylinderGeometry(0.143, 0.143, 0.098, 24, 1, true, -1.25, 2.5), goggle); frame.rotation.y = Math.PI / 2; frame.position.y = 0.005; frame.material = goggle.clone(); frame.material.side = THREE.DoubleSide;
-    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.147, 0.147, 0.078, 24, 1, true, -1.1, 2.2), lensMat); lens.rotation.y = Math.PI / 2; lens.position.y = 0.005;
-    const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.042, 24, 1, true, 1.25, Math.PI * 2 - 2.5), new THREE.MeshStandardMaterial({ color: c.accent, roughness: 0.7, side: THREE.DoubleSide })); strap.rotation.y = Math.PI / 2; strap.position.y = 0.005;
-    const gaiter = new THREE.Mesh(new THREE.CylinderGeometry(0.106, 0.098, 0.1, 20, 1, true), fabricMaterial(gaiterTexture(c), { roughness: 0.9, sheen: 0.2, side: THREE.DoubleSide })); gaiter.position.y = -0.085;
-    const neckM = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.07, 0.12, 12), gaiter.material); neckM.position.y = -0.12;
-    this.head.add(face, nose, helm, frame, lens, strap, gaiter, neckM);
-    face.castShadow = false; helm.castShadow = true;
+    // head: sculpted face, hair and headgear (see head.js)
+    this.headRig = buildHead(rider); this.head = this.headRig.group;
 
     // small pieces that vanish at a distance
-    this.detail = [this.collar, this.hood, this.pack, nose, strap, gaiter, neckM];
+    this.detail = [this.collar, this.hood, this.pack];
     for (const d of this.detail) if (d !== this.pack) d.traverse((o) => { o.castShadow = false; });   // too small to read in a shadow
     this.stance.add(...this.legs.map((l) => l.mesh), ...this.arms.map((l) => l.mesh), ...this.hands, this.torso.mesh, this.pelvisM, this.chest, this.head);
 
@@ -191,7 +168,11 @@ export class RiderModel {
     if (on === this.detailOn) return;
     this.detailOn = on;
     for (const m of this.detail) m.visible = on;
+    this.headRig.setDetail(on);
   }
+
+  // the dense face and eyes are only worth drawing close up
+  setClose(on) { this.headRig.setClose(on); }
 
   // distant riders skip the shadow pass altogether
   setShadow(on) {
@@ -321,10 +302,11 @@ export class RiderModel {
     }
     v.look.applyAxisAngle(UP, -this.body.rotation.y - this.stance.rotation.y);
     v.look.applyQuaternion(tmpQ.copy(this.qc).invert());
-    const want = st.mode === 'crash' ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
+    const want = st.mode === 'crash' || st.portrait ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
     this.headYaw += (want - this.headYaw) * (1 - Math.exp(-7 * dt));
     // keep the head more upright than the chest
     this.head.quaternion.copy(this.qc).slerp(tmpQ.identity(), 0.55).multiply(tmpQ.setFromAxisAngle(UP, this.headYaw)).multiply(tmpQ.setFromAxisAngle(Z, -P.nod));
     this.head.position.set(0.012, 0.17, 0).applyQuaternion(this.qc).add(v.neck);
+    this.headRig.update(st, dt);
   }
 }

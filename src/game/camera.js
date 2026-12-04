@@ -69,16 +69,49 @@ export class ChaseCam {
     if (this.cam.fov !== 60) { this.cam.fov = 60; this.cam.updateProjectionMatrix(); }
   }
   // rider select: a steady full-body shot, shifted right so the rider clears a panel covering `covered` of the width
-  showcase(track, st, heading, covered) {
+  showcase(track, st, heading, covered, head, zoom = 0) {
     const w = window.innerWidth, h = window.innerHeight, free = Math.max(0.2, 1 - covered);
     const dist = Math.max(3.9, 1.5 / (free * (w / h) * Math.tan(THREE.MathUtils.degToRad(19)) * 2));
     const x = st.x - Math.sin(heading) * dist, z = st.z - Math.cos(heading) * dist;
     this.cam.position.set(x, Math.max(st.y + 1.35, track.heightAt(x, z) + 0.7), z);
     this.look.set(st.x, st.y + 0.85, st.z);
+    if (head && zoom > 0.001) {
+      // ease in to a head-and-shoulders shot
+      const near = 1.35, k = zoom * zoom * (3 - 2 * zoom);
+      this.cam.position.lerp({ x: head.x - Math.sin(heading) * near, y: head.y + 0.1, z: head.z - Math.cos(heading) * near }, k);
+      this.look.lerp({ x: head.x, y: head.y - 0.05, z: head.z }, k);
+    }
     this.cam.lookAt(this.look);
-    this.cam.fov = 38;
+    this.cam.fov = 38 - zoom * 8;
     this.cam.setViewOffset(w, h, -covered * w / 2, 0, w, h);   // also updates the projection
     this.init = false;
   }
-  reset() { this.init = false; }
+  // across the line: swing round from behind to the rider's face and stay on it
+  finish(dt, st, head, track, covered = 0) {
+    const face = this._face || (this._face = new THREE.Vector3()), at = this._at || (this._at = new THREE.Vector3());
+    head.getWorldPosition(at);
+    face.set(1, 0, 0).applyQuaternion(head.getWorldQuaternion(this._q || (this._q = new THREE.Quaternion())));
+    const aim = Math.atan2(face.x, face.z);
+    if (!this.done) {
+      const dx = this.cam.position.x - at.x, dz = this.cam.position.z - at.z;
+      this.done = { t: 0, a: Math.atan2(dx, dz), r: Math.hypot(dx, dz), h: this.cam.position.y - at.y, look: this.look.clone().sub(at), fov: this.cam.fov, aim, covered: 0 };
+    }
+    const d = this.done;
+    d.t += dt; d.aim = dampAngle(d.aim, aim, 3, dt); d.covered = damp(d.covered, covered, 4, dt);
+    const u = clamp((d.t - 0.4) / 2.2, 0, 1), k = u * u * (3 - 2 * u);
+    // go round the side nearer to where the camera already is, widening out so it never cuts through the rider
+    const turn = Math.atan2(Math.sin(d.aim - d.a), Math.cos(d.aim - d.a));
+    const a = d.a + turn * k, r = lerp(d.r, 2.5, k) + Math.sin(k * Math.PI) * 0.6;
+    this.cam.position.set(at.x + Math.sin(a) * r, at.y + lerp(d.h, 0.12, k), at.z + Math.cos(a) * r);
+    const ground = track.heightAt(this.cam.position.x, this.cam.position.z);
+    if (this.cam.position.y < ground + 0.5) this.cam.position.y = ground + 0.5;
+    this.look.set(at.x + d.look.x * (1 - k), at.y + lerp(d.look.y, -0.22, k), at.z + d.look.z * (1 - k));
+    this.cam.lookAt(this.look);
+    this.cam.fov = lerp(d.fov, 42, k);
+    const w = window.innerWidth, h = window.innerHeight;
+    if (d.covered > 0.002) this.cam.setViewOffset(w, h, -d.covered * w / 2, 0, w, h);
+    else if (this.cam.view?.enabled) this.cam.clearViewOffset();
+    this.cam.updateProjectionMatrix();
+  }
+  reset() { this.init = false; this.done = null; }
 }

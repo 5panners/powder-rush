@@ -279,7 +279,9 @@ export class Race {
     if (this.ghostData) {
       const def = RIDERS.find((x) => x.id === this.pb.rider) || RIDERS[0];
       this.ghost = new RiderModel(def, BOARDS.find((b) => b.id === this.pb.board) || BOARDS[0]);
-      this.ghost.root.traverse((o) => { if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.35; o.material.depthWrite = false; o.castShadow = false; } });
+      // see-through copies of the materials; the board has an array of two
+      const ghostly = (m) => { const g = m.clone(); g.transparent = true; g.opacity = 0.35; g.depthWrite = false; return g; };
+      this.ghost.root.traverse((o) => { if (o.material) { o.material = Array.isArray(o.material) ? o.material.map(ghostly) : ghostly(o.material); o.castShadow = false; } });
       this.group.add(this.ghost.root);
       this.ghostSt = createRider(this.world, -8, 0, makeStats(def.id, 'allmtn'));
     }
