@@ -54,6 +54,9 @@ export function boughTexture() {
   return boughTex;
 }
 
+// the canyon has a fifth of its trees taken out, spread evenly: true for the ones to leave out
+export const thinned = (n) => (n * 0.618034) % 1 < 0.2;
+
 // Spruce: whorls of drooping boughs (textured cards with a raised spine) around a dark core.
 export function treeGeometry(rand, tint) {
   const pos = [], nor = [], uv = [], col = [];
@@ -200,6 +203,7 @@ export class Props {
   }
 
   buildTrees() {
+    let seen = 0;
     const t = this.track, rand = this.rand;
     const tints = [[1, 1, 1], [1.08, 1.06, 0.98], [0.88, 0.94, 1.0]];
     const geos = tints.map((h, i) => treeGeometry(mulberry32(i + 1), h));
@@ -227,7 +231,10 @@ export class Props {
       m.compose(p, q, sc);
       const ck = `${Math.floor((px - t.x0) / 160)},${Math.floor((pz - t.z0) / 160)}`;
       if (!byChunk.has(ck)) byChunk.set(ck, [[], [], []]);
-      byChunk.get(ck)[Math.floor(rand() * 3)].push(m.clone());
+      const kind = Math.floor(rand() * 3);
+      // thinned after every draw from the stream, so the trees that stay are exactly where they were
+      if (t.canyon && thinned(seen++)) continue;
+      byChunk.get(ck)[kind].push(m.clone());
       const key = this.hashKey(px, pz);
       if (!this.treeHash.has(key)) this.treeHash.set(key, []);
       this.treeHash.get(key).push([px, pz, 0.55 * s0 + 0.2]);
