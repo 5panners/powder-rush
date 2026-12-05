@@ -122,7 +122,7 @@ export class Audio {
       f.connect(g); g.connect(p); p.connect(this.sfx);
       this.quad = { g, p, oscs };
     }
-    this.quad.g.gain.setTargetAtTime(near * 0.14 * this.vol.drone, t, 0.12);
+    this.quad.g.gain.setTargetAtTime(near * 0.056 * this.vol.drone, t, 0.12);
     this.quad.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     for (const q of this.quad.oscs) q.o.frequency.setTargetAtTime(q.hz * (1 + effort * 0.35), t, 0.2);
   }
@@ -227,9 +227,22 @@ export class Audio {
   startMusic() {
     if (!this.ctx) return;
     if (!this.techno) this.techno = new Techno(this.ctx, this.musicBus, this.noise);
+    clearTimeout(this.previewTimer); this.previewTimer = null;
+    this.techno.setTrack(this.song || 'original');
     this.techno.mode = this.beat; this.techno.start();
   }
-  stopMusic() { this.techno?.stop(); }
+  stopMusic() { clearTimeout(this.previewTimer); this.previewTimer = null; this.techno?.stop(); }
+  // pick a track. With nothing playing (the menus), give a few seconds of it at full power
+  setSong(id) {
+    this.song = id;
+    if (this.techno?.timer && !this.previewTimer) { this.techno.setTrack(id); return; }
+    this.start();
+    if (!this.ctx) return;
+    this.stopMusic();
+    if (!this.techno) this.techno = new Techno(this.ctx, this.musicBus, this.noise);
+    this.techno.setTrack(id); this.techno.mode = 'full'; this.techno.start();
+    this.previewTimer = setTimeout(() => this.stopMusic(), 9000);
+  }
   setBeat(mode) { this.beat = mode; if (this.techno) this.techno.mode = mode; }
 
   // st is null when nobody is riding (grid, pause): the track drops back to its quiet layers

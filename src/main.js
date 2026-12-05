@@ -32,7 +32,7 @@ const QUALITY = {
   medium: { pr: 1, msaa: 2, shadow: 1024, bloom: true, particles: 0.6, lod: 0.75 },
   low: { pr: 0.8, msaa: 0, shadow: 0, bloom: false, particles: 0.4, lod: 0.5 },
 };
-const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8, drone: 1 }, beat: 'speed', units: 'kmh', rumble: 1, hud: 'full', cam: 0, steerSens: 1, keyRate: 1, stickDz: 0.14 };
+const DEFAULT_PROFILE = { name: 'Rider', rider: 'kaia', board: 'allmtn', quality: 'high', aa: 'auto', res: 'auto', showFps: 1, shadowDist: 60, treeDist: 1, aurora: 1, vol: { master: 0.8, music: 0.45, sfx: 0.9, voice: 0.8, drone: 1 }, beat: 'speed', song: 'original', units: 'kmh', rumble: 1, hud: 'full', cam: 0, steerSens: 1, keyRate: 1, stickDz: 0.14 };
 
 // Scene pass with its own multisampled target, resolved once into the composer's plain buffer, so bloom
 // and grading never touch (and re-resolve) a multisampled image.
@@ -143,7 +143,7 @@ class App {
     this.sky.setShadowDistance(this.profile.shadowDist);
     this.input = new Input(); this.input.rumbleOn = true; this.input.rumbleScale = this.profile.rumble;
     this.input.onPad = (id) => this.toast(`Controller connected: ${id.split('(')[0].trim()}`);
-    this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol); this.audio.beat = this.profile.beat;
+    this.audio = new Audio(); Object.assign(this.audio.vol, this.profile.vol); this.audio.beat = this.profile.beat; this.audio.song = this.profile.song;
     // balloon burners are heard from where they are
     this.onBalloonBurn = (pos, dur, camera) => {
       const v = pos.clone().sub(camera.position), d = v.length();
@@ -312,6 +312,8 @@ class App {
       show(this.profile.vol[k]);
     }
     bind('beatSel', () => this.profile.beat, (v) => { this.profile.beat = v; this.audio.setBeat(v); });
+    $('songSel').value = this.profile.song;
+    $('songSel').onchange = () => { this.profile.song = $('songSel').value; this.saveProfile(); this.audio.setSong(this.profile.song); };
     bind('unitSel', () => this.profile.units, (v) => { this.profile.units = v; this.hud.units = v; });
     for (const [id, key, prop, fmt] of [['steerSens', 'steerSens', 'sens', (v) => `${Math.round(v * 100)}%`], ['keyRate', 'keyRate', 'keyRate', (v) => `${Math.round(v * 100)}%`], ['stickDz', 'stickDz', 'deadzone', (v) => `${Math.round(v * 100)}%`]]) {
       const apply = (v) => { this.input[prop] = +v; $(id + 'Val').textContent = fmt(+v); };

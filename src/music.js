@@ -2,6 +2,8 @@
 // cold detuned stabs, strings creeping up into a dark peak with a wall of saws and a low synth
 // voice stalking over it. `energy` 0..1 brings layers in, opens the filters, deepens the pump and nudges
 // the tempo up. Works on a live or an offline audio context.
+import { TRACKS } from './tracks.js';
+
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const LEVEL = 0.8;                                                  // overall loudness trim
@@ -18,6 +20,9 @@ const ACID = [[0, 1], null, [0, 0], [12, 1, 1], [0, 0], [0, 0], [1, 1], null, [0
 // [sixteenth within them, note, length]
 const VOICE = [[0, 57, 6], [8, 58, 3], [12, 57, 3], [22, 52, 8], [32, 58, 6], [40, 57, 3], [44, 53, 4], [48, 55, 8], [58, 58, 2], [60, 56, 4]];
 const STABS = [0, 3, 6, 11, 14];
+// a seven-saw stack: [cents off, level, place from -1 left to 1 right, seconds late]
+// the late starts stop the saws beginning in phase, which sounds thin
+const STACK = [[0, 1.33, 0, 0], [-8, 0.88, -1, 0.0031], [9, 0.88, 1, 0.0017], [-17, 0.88, 1, 0.0053], [16, 0.88, -1, 0.0042], [-28, 0.88, 0, 0.0023], [27, 0.88, 0, 0.0064]];
 // formants of a dark "oh" and a brighter "ey"
 const OH = [[430, 8, 1], [820, 9, 0.7], [2500, 12, 0.18]];
 const EY = [[520, 8, 1], [1850, 11, 0.7], [2600, 12, 0.3]];
@@ -25,7 +30,10 @@ const EY = [[520, 8, 1], [1850, 11, 0.7], [2600, 12, 0.3]];
 export class Techno {
   constructor(ctx, out, noise) {
     this.ctx = ctx; this.noise = noise;
+    // ?synth=old plays the thinner saws and the gentler bass filter, to compare by ear
+    this.classic = typeof location !== 'undefined' && new URLSearchParams(location.search).get('synth') === 'old';
     this.energy = 0.1; this.target = 0.1; this.mode = 'speed';
+    this.track = 'original';                           // or one of TRACKS (tracks.js)
     this.step = 0; this.next = 0; this.timer = null;
 
     const gain = (v, to) => { const g = ctx.createGain(); g.gain.value = v; g.connect(to); return g; };
@@ -89,7 +97,7 @@ export class Techno {
     this.oh = mouth(OH); this.ey = mouth(EY);
   }
 
-  get bpm() { return 128 + 6 * this.energy; }
+  get bpm() { const [slow, fast] = TRACKS[this.track]?.bpm || [128, 134]; return slow + (fast - slow) * this.energy; }
   get stepTime() { return 60 / this.bpm / 4; }
 
   start() {
@@ -104,6 +112,19 @@ export class Techno {
     tick();
   }
   stop() { clearTimeout(this.timer); this.timer = null; }
+
+  setTrack(id) {
+    if (id === this.track) return;
+    this.track = id; this.step = 0;
+  }
+
+  // one kick; everything melodic ducks under it
+  kickHit(t, e, { top = 210 + 50 * e, floor = 45, drop = 0.095, dur = 0.33, level = 0.7 + 0.3 * e, duck = 0.55 - 0.4 * e } = {}) {
+    const c = this.ctx, o = c.createOscillator(), g = this.env(t, level, dur, 0.001);
+    o.frequency.setValueAtTime(top, t); o.frequency.exponentialRampToValueAtTime(floor, t + drop);
+    o.connect(g); g.connect(this.kick); o.start(t); o.stop(t + dur + 0.03);
+    const p = this.pump.gain; p.setValueAtTime(duck, t); p.linearRampToValueAtTime(1, t + this.stepTime * 3);
+  }
 
   // schedule one sixteenth note and move on
   advance() {
@@ -121,17 +142,33 @@ export class Techno {
     else p.exponentialRampToValueAtTime(0.001, t + dur);
     return g;
   }
-  osc(type, freq, t, dur, peak, dest, { attack, release, cutoff = 0, q = 1, sweep = 0, detune = 0, from = 0 } = {}) {
+  // `snap` is a filter envelope of its own: the cutoff falls over that many seconds, not the whole note.
+  // `steep` runs two lowpasses in series, sharing the resonance between them (24 dB an octave)
+  osc(type, freq, t, dur, peak, dest, { attack, release, cutoff = 0, q = 1, sweep = 0, detune = 0, from = 0, snap = 0, steep = false } = {}) {
     const c = this.ctx, o = c.createOscillator(), g = this.env(t, peak, dur, attack, release);
     o.type = type; o.detune.value = detune;
     if (from && from !== freq) { o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(freq, t + 0.09); }
     else o.frequency.value = freq;
     if (cutoff) {
-      const f = c.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = q; f.frequency.setValueAtTime(cutoff, t);
-      if (sweep) f.frequency.exponentialRampToValueAtTime(Math.max(60, cutoff * sweep), t + dur);
-      o.connect(f); f.connect(g);
+      let node = o;
+      for (const share of steep ? [0.55, 0.45] : [1]) {
+        const f = c.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = q * share; f.frequency.setValueAtTime(cutoff, t);
+        if (sweep) f.frequency.exponentialRampToValueAtTime(Math.max(60, cutoff * sweep), t + (snap ? Math.min(snap, dur) : dur));
+        node.connect(f); node = f;
+      }
+      node.connect(g);
     } else o.connect(g);
     g.connect(dest); o.start(t); o.stop(t + dur + 0.03);
+  }
+  // one note as a stack of seven saws, spread over the panners in `places` (left to right)
+  stack(freq, t, dur, level, places, { attack, release, detune = 0 } = {}) {
+    const gains = places.map((to) => { const g = this.env(t, level, dur, attack, release); g.connect(to); return g; });
+    for (const [cents, v, place, late] of STACK) {
+      const o = this.ctx.createOscillator(), trim = this.ctx.createGain();
+      o.type = 'sawtooth'; o.frequency.value = freq; o.detune.value = detune + cents; trim.gain.value = v;
+      o.connect(trim); trim.connect(gains[Math.round((place + 1) / 2 * (places.length - 1))]);
+      o.start(t + late); o.stop(t + dur + 0.03);
+    }
   }
   // a sung or shouted note: a buzzing source with vibrato into one of the mouths
   sing(mouth, note, t, dur, peak, { scoop = 0.96, attack = 0.04, release = 0.09 } = {}) {
@@ -161,6 +198,8 @@ export class Techno {
 
   play(step, t, e) {
     const s = step % 16, bar = Math.floor(step / 16), len = this.stepTime;
+    if (s === 0) for (const d of this.delays) d.delayTime.setTargetAtTime(len * 3, t, 0.05);
+    if (TRACKS[this.track]) { TRACKS[this.track].play(this, step, t, e); return; }
     const level = (from, to = from + 0.15) => clamp01((e - from) / (to - from));   // a layer fades in over a band of energy
     let { name, at, bars } = this.section(bar);
     // the big moments are earned: at a crawl the track stays in its groove
@@ -169,15 +208,10 @@ export class Techno {
     const root = ROOTS[harm], chord = CHORDS[harm];
     const quiet = name === 'break';
 
-    if (s === 0) for (const d of this.delays) d.delayTime.setTargetAtTime(len * 3, t, 0.05);
-
     // dry, hard four on the floor
     if (s % 4 === 0) {
-      const c = this.ctx, o = c.createOscillator(), g = this.env(t, 0.7 + 0.3 * e, 0.33, 0.001);
-      o.frequency.setValueAtTime(210 + 50 * e, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.095);
-      o.connect(g); g.connect(this.kick); o.start(t); o.stop(t + 0.36);
+      this.kickHit(t, e);
       this.hiss('highpass', 3500, t, 0.012, 0.07 + 0.09 * e, this.drums);
-      const p = this.pump.gain; p.setValueAtTime(0.55 - 0.4 * e, t); p.linearRampToValueAtTime(1, t + len * 3);
     }
 
     // acid bass, driven hard: the riff squelches more the faster you go
@@ -187,8 +221,10 @@ export class Techno {
       if (busy > 0) {
         const wobble = 0.6 + 0.4 * Math.sin(step / 96 * Math.PI * 2);
         const cutoff = 240 + e * 1700 * wobble + (accent ? 600 + e * 1200 : 0);
+        // the new filter opens further, then snaps shut: that is the bite
+        const bite = this.classic ? { cutoff, q: 13 + e * 6, sweep: 0.2 } : { cutoff: cutoff * 1.5, q: 14 + e * 6, sweep: 0.14, snap: accent ? 0.15 : 0.09, steep: true };
         const prev = ACID[(s + 15) % 16], from = prev && prev[2] ? mtof(root + prev[0]) : 0;
-        this.osc('sawtooth', mtof(root + (lift ? 0 : semi)), t, len * (slide ? 1.5 : 0.95), (accent ? 0.17 : 0.12) * busy, this.growl, { cutoff, q: 13 + e * 6, sweep: 0.2, from });
+        this.osc('sawtooth', mtof(root + (lift ? 0 : semi)), t, len * (slide ? 1.5 : 0.95), (accent ? 0.17 : 0.12) * busy, this.growl, { ...bite, from });
         this.osc('sine', mtof(root), t, len * 1.25, 0.2 * busy, this.pump);
       }
     }
@@ -215,7 +251,11 @@ export class Techno {
     // strings creeping through the build, and alone with the kick in the break
     if ((name === 'build' || quiet) && s === 0) {
       const climb = [[57, 60, 64, 69], [57, 60, 64, 70], [58, 62, 65, 71], [59, 62, 68, 72]][at % 4];   // creeping up a semitone at a time
-      climb.forEach((m, i) => this.wide.forEach((side, k) => this.osc('sawtooth', mtof(m + 12), t, len * 17, 0.016 + 0.002 * at, side, { attack: len * 3, release: len * 2, detune: (k ? 12 : -12) + i * 2 })));
+      const swell = { attack: len * 3, release: len * 2 }, loud = 0.016 + 0.002 * at;
+      climb.forEach((m, i) => {
+        if (this.classic) this.wide.forEach((side, k) => this.osc('sawtooth', mtof(m + 12), t, len * 17, loud, side, { ...swell, detune: (k ? 12 : -12) + i * 2 }));
+        else this.stack(mtof(m + 12), t, len * 17, loud * 0.55, this.wide, { ...swell, detune: i * 2 });
+      });
     }
     // snare roll and riser into the peak
     if (name === 'build') {
@@ -227,9 +267,13 @@ export class Techno {
     // the peak: a dark wall of saws pumping against the kick, the voice and a snarling double under it
     if (lift) {
       if (s === 0 && at % 4 === 0) { this.hiss('lowpass', 2500, t, 2.2, 0.2, this.hall, 0.002, 0.8, 0.12); this.osc('sine', 110, t, 1.6, 0.16, this.drums, { from: 220 }); }
-      if (s === 0) for (const m of chord) this.sides.forEach((side, k) => {
-        for (const spread of [-11, 11]) this.osc('sawtooth', mtof(m), t, len * 16, 0.012 * (0.6 + 0.4 * e), side, { attack: 0.02, release: len * 1.5, detune: (k - 1) * 18 + spread });
-      });
+      if (s === 0) for (const m of chord) {
+        const hold = { attack: 0.02, release: len * 1.5 }, loud = 0.012 * (0.6 + 0.4 * e);
+        if (!this.classic) this.stack(mtof(m), t, len * 16, loud, this.sides, hold);
+        else this.sides.forEach((side, k) => {
+          for (const spread of [-11, 11]) this.osc('sawtooth', mtof(m), t, len * 16, loud, side, { ...hold, detune: (k - 1) * 18 + spread });
+        });
+      }
       if (level(0.55) > 0) for (const [when, m, dur] of VOICE) {
         if (when !== (at % 4) * 16 + s) continue;
         this.sing(this.oh, m, t, len * (dur + 0.5), 0.1 * level(0.55), { scoop: 1.06 });
