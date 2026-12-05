@@ -1,5 +1,6 @@
 // Keyboard + Gamepad API (standard mapping) into one input frame. Also drives menu navigation and rumble.
 import { clamp } from './util/math.js';
+import { PHYS } from './config.js';
 
 const dz = (v, zone = 0.14) => (Math.abs(v) < zone ? 0 : (v - Math.sign(v) * zone) / (1 - zone));
 
@@ -88,7 +89,7 @@ export class Input {
       this.padPrev = p.buttons.map((x) => x.pressed || x.value > 0.4);
       this.padName = p.id;
     }
-    f.sens = this.sens;
+    f.sens = this.sens * PHYS.steerBase;      // the setting's 100% sits at this share of the full turn rate
     f.steer = clamp(steer, -1, 1); f.pitch = clamp(pitch, -1, 1); f.jump = jump; f.boost = boost; f.brake = brake;
     f.grab = grab; f.tweak = !!tweak; f.rx = rx; f.ry = ry; f.look = look;
     this.pressed.clear();

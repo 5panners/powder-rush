@@ -83,6 +83,7 @@ export const WEATHER = [
 ];
 
 export const PHYS = {
+  steerBase: 0.75,      // how hard the player's board turns at 100% steering sensitivity (bots are not affected)
   g: 9.81,
   drag: 0.005,           // per-mass quadratic drag: ~75 km/h on a 15 degree pitch, ~97 tucked on 20 degrees
   mu: 0.04,              // groomed snow friction
