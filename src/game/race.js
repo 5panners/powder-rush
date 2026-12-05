@@ -1,6 +1,7 @@
 // A race on one track: riders, fixed-step simulation, checkpoints, finish, results, and the network roles.
 // Roles: 'offline' (practice / time trial / free ride), 'host' (simulates bots, owns race state, validates
 // clients, broadcasts snapshots) and 'client' (simulates only its own rider, renders the rest from snapshots).
+import { pickCelebration, finishMood } from '../rider/pose.js';
 import * as THREE from 'three';
 import { RIDERS, BOARDS, PHYS, boardMods } from '../config.js';
 import { createRider, stepRider, respawn } from '../rider/physics.js';
@@ -161,11 +162,11 @@ export class Race {
     }
     // models, fx
     for (const r of this.riders) {
-      // the winner of a race gets a celebration; which one follows from their time, so everyone sees the same
-      r.st.celebrate = r.finished && r.place === 1 && this.riders.length > 1 && this.mode !== 'trick' && this.mode !== 'free' ? 1 + (Math.floor((r.finishTime || 0) * 100) % 4) : 0;
+      // everyone who finishes a race reacts to where they came, from celebration to despair
+      r.st.celebrate = r.finished && this.riders.length > 1 && this.mode !== 'trick' && this.mode !== 'free' ? pickCelebration(r.place, this.riders.length, r.finishTime) : 0;
       r.model.update(r.st, dt);
       // confetti as the board comes off
-      if (r.model.celT > 0.9 && !r.partied) { r.partied = true; const rx = Math.cos(r.st.yaw), rz = -Math.sin(r.st.yaw); for (const side of [-1, 1]) this.app.particles.confetti(r.st.x + rx * side * 3, r.st.y + 0.5, r.st.z + rz * side * 3, -side * rx, -side * rz); this.cheer = 1; }
+      if (r.place === 1 && r.model.celT > 0.9 && !r.partied) { r.partied = true; const rx = Math.cos(r.st.yaw), rz = -Math.sin(r.st.yaw); for (const side of [-1, 1]) this.app.particles.confetti(r.st.x + rx * side * 3, r.st.y + 0.5, r.st.z + rz * side * 3, -side * rx, -side * rz); this.cheer = 1; }
       this.app.particles.rider(r.st, dt, r.color);
       this.app.trails.add(r.id, r.st, 0.3, this.track);
     }
@@ -192,7 +193,9 @@ export class Race {
       case 'crash': app.input.rumble(1, 1, 400); app.hud.flash('WIPEOUT', true); app.particles.burst(r.st.x, r.st.y, r.st.z, 60, 6, r.st.vx, r.st.vz); break;
       case 'super': app.hud.flash('SUPER BOOST'); app.input.rumble(0.6, 0.8, 500); this.kick = 1; break;
       case 'perfect': app.hud.flash('PERFECT POP'); break;
-      case 'pad': app.input.rumble(0.2, 0.6, 200); app.particles.padBurst(r.st); app.hud.popup('Boost pad', '+15% speed'); break;
+      case 'pad': app.input.rumble(0.1, 0.4, 150); app.particles.padBurst(r.st); break;
+      case 'pad-full': app.input.rumble(0.4, 0.8, 180); app.particles.padBurst(r.st); break;
+      case 'pad-end': app.input.rumble(0.1 + e.charge * 0.3, 0.3 + e.charge * 0.5, 200); app.hud.popup(e.charge >= 1 ? 'Full boost' : 'Boost pad', `+${Math.round(e.charge * PHYS.padBoost * 100)}% speed`); break;
       case 'draft': app.hud.popup('Drafting', '+3 boost'); break;
       case 'carve': if (this.time - (this.carveCalled || -9) > 5) { this.carveCalled = this.time; app.hud.popup('Carving', 'edge locked'); } app.input.rumble(0.05, 0.35, 140); break;
       case 'signature': app.audio.say(r.def.signature + '!', true); break;
@@ -238,7 +241,8 @@ export class Race {
       app.audio.event({ type: 'finish' });
       app.hud.finishBanner(r, this);
       const place = this.mode === 'trick' ? null : r.place;
-      app.audio.say(place === 1 && this.riders.length > 1 ? 'Winner! What a run!' : 'Finished!', true);
+      const mood = place && this.riders.length > 1 ? finishMood(place, this.riders.length) : null;
+      app.audio.say({ win: 'Winner! What a run!', podium: 'On the podium! Nice riding!', lost: 'Oh, tough one!' }[mood] || 'Finished!', true);
       this.cheer = 1;
       for (let i = 0; i < 6; i++) setTimeout(() => { const c = this.track.centreAt(this.track.L + 40 + Math.random() * 60, (Math.random() - 0.5) * 50); app.particles.firework(c.x, c.y + 25 + Math.random() * 15, c.z); app.audio.event({ type: 'firework' }); }, 300 + i * 450);
       this.savePB(r);
@@ -287,7 +291,7 @@ export class Race {
 
   // ---------------- personal bests and ghost ----------------
   // the canyon was lengthened: times and ghosts from the shorter run do not carry over
-  pbKey() { return `pr.pb.${this.track.def.id}${this.track.canyon ? '.long' : ''}`; }
+  pbKey() { return `pr.pb.${this.track.def.id}${this.track.canyon ? '.caves' : ''}`; }
   loadPB() { try { return JSON.parse(localStorage.getItem(this.pbKey()) || 'null'); } catch { return null; } }
   savePB(r) {
     if (this.mode === 'trick' || this.mode === 'free') return;

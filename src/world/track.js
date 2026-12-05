@@ -191,8 +191,8 @@ export class Track {
   stepAt(s) { return this.cliff && s > this.cliff.s ? -this.cliff.h : 0; }
   lane(s) { return this.canyon ? CY.lane(s) : 0; }
   safeRespawn(s) { return this.canyon ? CY.safeRespawn(s) : s; }
-  // inside the triple tunnel a rider can only be put back in one of the bores, not in the rock between
-  safeLane(s, d) { return this.canyon && s > CY.TUNNEL.s0 - 3 && s < CY.TUNNEL.s1 ? CY.nearestBore(d) : d; }
+  // in the caves a rider can only be put back in one of the passages, not in the rock between
+  safeLane(s, d) { return this.canyon && s > CY.TUNNEL.s0 - 3 && s < CY.TUNNEL.s1 ? CY.nearestBore(s, d) : d; }
   openness(s) { return this.canyon ? CY.openness(s, this.L) : 0; }
   // how far from the centre a rider can go before meeting rock
   wallAt(s) { return this.openness(s) > 0.25 ? this.widthAt(s) - 0.15 : Infinity; }
@@ -354,6 +354,7 @@ export class Track {
   surfaceAt(s, d) {
     const W = this.widthAt(s);
     if (Math.abs(d) > W + 2) return 'powder';
+    if (this.canyon && CY.onCrystalPond(s, d)) return 'ice';
     for (const ic of this.ice) if (s > ic.s0 && s < ic.s1) return 'ice';
     return 'groomed';
   }

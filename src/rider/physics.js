@@ -3,7 +3,7 @@
 import { PHYS } from '../config.js';
 import { clamp, lerp, wrapAngle } from '../util/math.js';
 import { vehicleAt } from '../world/traffic.js';
-import { TUNNEL, nearestBore } from '../world/canyonLayout.js';
+import { TUNNEL, caveSolid, caveRoom, caveRoof, caveInward } from '../world/canyonLayout.js';
 
 export const GRABS = ['Indy', 'Melon', 'Method', 'Stalefish'];
 const GRAB_TWEAKED = ['Tweaked Indy', 'Tail-tweak Melon', 'Laid-out Method', 'Poked Stalefish'];
@@ -15,7 +15,7 @@ export function createRider(world, s, d, stats) {
     yaw: p.th, pitch: 0, roll: 0, mode: 'ground', switch: false,
     nx: 0, ny: 1, nz: 0, edge: 0, carve: 0, carving: false, steerLag: 0, crouch: 0, charge: 0, jumpHeld: false,
     airT: 0, spin: 0, flip: 0, spinVel: 0, flipVel: 0, spinTarget: 0, grabT: 0, grab: -1, grabMax: 0, tweak: 0, sigArmed: false, sigT: 0,
-    boost: 20, boosting: false, padLeft: 0, padRate: 0, padT: 0, onPad: false, superT: 0, crashT: 0, invulnT: 0, combo: 0, comboPts: 0, comboGrace: 0, comboList: [],
+    boost: 20, boosting: false, padRef: null, padBase: 0, padCharge: 0, padT: 0, onPad: false, superT: 0, crashT: 0, invulnT: 0, combo: 0, comboPts: 0, comboGrace: 0, comboList: [],
     score: 0, s, d, surface: 'groomed', rail: null, railDist: 0, pressT: 0, draftT: 0, perfect: false,
     speed: 0, stats, events: [], lastTrick: null, frozen: true, finished: false, takeoffY: 0,
   };
@@ -35,7 +35,7 @@ function award(st, name, pts, mult = true) {
 }
 
 function crash(st, reason) {
-  st.carve = 0; st.carving = false; st.retryRoad = reason === 'truck'; st.padLeft = st.padT = 0;
+  st.carve = 0; st.carving = false; st.retryRoad = reason === 'truck'; st.padT = st.padCharge = 0; st.padRef = null; st.onPad = false;
   st.mode = 'crash'; st.crashT = PHYS.respawnTime; st.rail = null;
   st.boost *= 0.8; st.combo = 0; st.comboPts = 0; st.comboList = []; st.grab = -1;
   st.events.push({ type: 'crash', reason });
@@ -174,17 +174,16 @@ function streamLaunch(st, t) {
   return true;
 }
 
-// inside the triple tunnel: keep to one bore, off the rock between them, and under the roof
+// in the caves: slide along the rock walls and round the crystal spire, and stay under the roof
 function tunnelWalls(st, t) {
   const sd = t.sdAt(st.x, st.z);
   st.tunnel = sd.s > TUNNEL.s0 && sd.s < TUNNEL.s1;
   if (!st.tunnel) return;
-  const c = nearestBore(sd.d), off = sd.d - c;
-  // the dividers come to a rounded nose, so meeting one head on slides you into a bore
-  const lim = TUNNEL.half - 0.4 + 0.85 * (1 - clamp((sd.s - TUNNEL.s0) / 5, 0, 1)), over = Math.abs(off) - lim;
+  const over = Math.min(1, 0.45 - caveSolid(sd.s, sd.d));
   if (over > 0) {
-    const th = t.thetaAt(sd.s), side = Math.sign(off), rx = Math.cos(th) * side, rz = -Math.sin(th) * side;
-    st.x -= rx * over; st.z -= rz * over;
+    const [ns, nd] = caveInward(sd.s, sd.d), from = t.pointSD(sd.s, sd.d), to = t.pointSD(sd.s + ns * over, sd.d + nd * over);
+    const dx = to.x - from.x, dz = to.z - from.z, len = Math.hypot(dx, dz) || 1, rx = -dx / len, rz = -dz / len;   // r points into the rock
+    st.x += dx; st.z += dz;
     const into = st.vx * rx + st.vz * rz;
     if (into > 0) {
       st.vx -= rx * into; st.vz -= rz * into;
@@ -192,7 +191,7 @@ function tunnelWalls(st, t) {
       if (st.mode === 'ground') st.yaw += wrapAngle(Math.atan2(st.vx, st.vz) - st.yaw) * 0.12;
     }
   }
-  const roof = t.heightAt(st.x, st.z) + TUNNEL.height - 1.7;
+  const roof = t.heightAt(st.x, st.z) + caveRoof(sd.s, sd.d, caveRoom(sd.s, sd.d)) - 1.7;
   if (st.y > roof) { st.y = roof; st.vy = Math.min(0, st.vy); }
 }
 
@@ -297,19 +296,27 @@ function stepGround(st, inp, world, dt, speed) {
   // a winner about to step off the board comes to a proper halt
   if (st.finished && st.celebrate && Math.hypot(st.vx, st.vz) < 3.5) st.vx = st.vy = st.vz = 0;
 
-  // boost pads: a share more speed than you arrived with, once per visit, fed in along your line
-  const pad = t.padAt(st.s, st.d);
-  if (pad && !st.finished) {
+  // boost pads: the longer you ride one the more you get, up to a share of the speed you arrived with.
+  // A hop on the way along keeps what has built up; getting off it ends the visit
+  const pad = st.finished ? null : t.padAt(st.s, st.d);
+  if (st.onPad && pad !== st.padRef) {
+    st.onPad = false;
+    st.events.push({ type: 'pad-end', charge: st.padCharge });
+  }
+  if (pad) {
     if (!st.onPad) {
-      st.padLeft = Math.hypot(st.vx, st.vy, st.vz) * PHYS.padBoost; st.padRate = st.padLeft / PHYS.padFeed; st.padT = 1;
-      st.boost = Math.min(100, st.boost + 4); st.events.push({ type: 'pad' });
+      st.onPad = true; st.padRef = pad; st.padCharge = 0; st.padBase = Math.hypot(st.vx, st.vy, st.vz);
+      st.events.push({ type: 'pad' });
     }
-    st.onPad = true;
-  } else st.onPad = false;
-  if (st.padLeft > 0 && !st.finished) {
-    const v = Math.hypot(st.vx, st.vy, st.vz), add = Math.min(st.padLeft, st.padRate * dt);
-    if (v > 0.5) { const f = 1 + add / v; st.vx *= f; st.vy *= f; st.vz *= f; }
-    st.padLeft -= add;
+    const more = Math.min(1 - st.padCharge, dt / PHYS.padFull);
+    if (more > 0) {
+      st.padCharge += more;
+      const v = Math.hypot(st.vx, st.vy, st.vz);
+      if (v > 0.5) { const f = 1 + (st.padBase * PHYS.padBoost * more) / v; st.vx *= f; st.vy *= f; st.vz *= f; }
+      st.boost = Math.min(100, st.boost + 4 * more);
+      if (st.padCharge >= 1) st.events.push({ type: 'pad-full' });
+    }
+    st.padT = Math.max(st.padT, 0.3 + 0.7 * st.padCharge);     // the sparks and the camera kick build with it
   }
 
   // ground tricks: nose/tail press keeps a combo alive

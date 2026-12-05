@@ -2,7 +2,7 @@
 // plan spins to fit their airtime, boost on straights.
 import { clamp, wrapAngle, mulberry32 } from '../util/math.js';
 import { crossingClear } from '../world/traffic.js';
-import { GROVES, TUNNEL } from '../world/canyonLayout.js';
+import { GROVES, TUNNEL, SPIRE, boreAt } from '../world/canyonLayout.js';
 
 export class Bot {
   constructor(seed, skill = 0.8) {
@@ -34,8 +34,13 @@ export class Bot {
     // in the canyon there is one sensible line: round the trees and boulders, over the log piles
     if (t.canyon) targetD = t.lane(st.s + 4 + speed * 0.42) + this.line * 0.6;
     if (this.lineT <= 0) { this.lineT = 3 + r() * 4; this.line = (r() - 0.5) * 0.7; }
-    // each bot has its favourite bore through the tunnel
-    if (t.canyon && st.s > TUNNEL.s0 - 45 && st.s < TUNNEL.s1) targetD = TUNNEL.bores[this.bore];
+    // each bot has its favourite way through the caves, and gives the crystal spire a wide berth
+    const caving = !!t.canyon && st.s > TUNNEL.s0 - 45 && st.s < TUNNEL.s1;
+    if (caving) {
+      const u = st.s + 3 + speed * 0.28 - TUNNEL.s0;
+      targetD = boreAt(this.bore, u);
+      if (Math.abs(u - SPIRE.u) < 16 && Math.abs(targetD - SPIRE.d) < SPIRE.r + 2) targetD = SPIRE.d + (targetD < SPIRE.d ? -1 : 1) * (SPIRE.r + 2.4);
+    }
     // coming up to the icy road: pick a gap in the traffic, and scrub speed if there is none
     if (t.road && st.s > t.road.s - 75 && st.s < t.road.s + 5) {
       const margin = 0.5 + this.skill * 1.1, wide = t.widthAt(t.road.s) - 2;
@@ -46,7 +51,7 @@ export class Bot {
     // among the firs a long look ahead cuts the corners of the weave: look closer, and ease off
     const grove = !!t.canyon && GROVES.some(([a, b]) => st.s > a - 55 && st.s < b);
     if (grove) { targetD = t.lane(st.s + 3 + speed * 0.28); if (speed > 16) inp.brake = true; }
-    const ahead = t.canyon ? (grove ? 3 + speed * 0.28 : 4 + speed * 0.42) : 8 + speed * 0.9;
+    const ahead = caving ? 3 + speed * 0.28 : t.canyon ? (grove ? 3 + speed * 0.28 : 4 + speed * 0.42) : 8 + speed * 0.9;
     const reach = t.canyon ? Math.max(0.5, t.widthAt(st.s + ahead) - 1.4) : W * 0.8;
     const p = t.pointSD(st.s + ahead, clamp(targetD, -reach, reach));
     const want = Math.atan2(p.x - st.x, p.z - st.z);

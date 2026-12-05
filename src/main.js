@@ -435,6 +435,7 @@ class App {
 
   setPaused(p) {
     this.paused = p && this.race?.role === 'offline';
+    if (p && this.audio.ctx) this.audio.padCharge(null);   // don't let a pad wind-up drone on under the menu
     if (p) { this.pauseStart = this.now(); $('pauseNote').textContent = this.race?.role !== 'offline' ? 'Online race: the race keeps going while this menu is open.' : ''; $('restart').classList.toggle('hidden', this.race?.role !== 'offline'); $('camBtn').textContent = `Camera: ${CAM_MODES[this.chase.mode]}`; this.show('pause'); }
     else { if (this.pauseStart && this.race && this.race.role === 'offline' && this.paused === false) this.race.startAt += this.now() - this.pauseStart; this.pauseStart = 0; this.show(null); }
     if (!p) this.paused = false;

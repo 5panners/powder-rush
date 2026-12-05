@@ -82,9 +82,32 @@ export class Audio {
     this.wind.fl.frequency.setTargetAtTime(250 + sp * 18, t, 0.2);
     this.musicFilter.frequency.setTargetAtTime(air ? 900 : 18000, t, air ? 0.15 : 0.3);
     this.echo.gain.setTargetAtTime(st.tunnel ? 1 : 0, t, st.tunnel ? 0.08 : 0.2);
+    this.padCharge(st.onPad && ground ? st.padCharge : null);
   }
 
-  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; this.echo.gain.setTargetAtTime(0, t, 0.1); for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); this.drone(0); }
+  // a boost pad winding up: a throbbing chord that climbs, brightens, quickens and swells as the
+  // charge (0..1) builds; null when not on a pad
+  padCharge(charge) {
+    const c = this.ctx, t = c.currentTime;
+    if (!this.pad) {
+      if (charge === null) return;
+      const filter = c.createBiquadFilter(); filter.type = 'lowpass'; filter.Q.value = 7;
+      const throb = c.createGain(); throb.gain.value = 0.65;
+      const out = c.createGain(); out.gain.value = 0;
+      const oscs = [['sawtooth', 1], ['sawtooth', 1.007], ['square', 1.5]].map(([type, ratio]) => { const o = c.createOscillator(); o.type = type; o.connect(filter); o.start(); return { o, ratio }; });
+      const lfo = c.createOscillator(), depth = c.createGain(); depth.gain.value = 0.35; lfo.connect(depth); depth.connect(throb.gain); lfo.start();
+      filter.connect(throb); throb.connect(out); out.connect(this.sfx);
+      this.pad = { filter, out, oscs, lfo };
+    }
+    const p = this.pad;
+    if (charge === null) { p.out.gain.setTargetAtTime(0, t, 0.06); return; }
+    for (const { o, ratio } of p.oscs) o.frequency.setTargetAtTime(110 * Math.pow(2, charge * 2) * ratio, t, 0.03);
+    p.filter.frequency.setTargetAtTime(500 + charge * charge * 4500, t, 0.03);
+    p.lfo.frequency.setTargetAtTime(7 + charge * 19, t, 0.05);
+    p.out.gain.setTargetAtTime(0.06 + charge * 0.12, t, 0.03);
+  }
+
+  silence() { if (!this.ctx) return; const t = this.ctx.currentTime; this.padCharge(null); this.echo.gain.setTargetAtTime(0, t, 0.1); for (const l of [this.board, this.crunch, this.scrape, this.wind]) l.g.gain.setTargetAtTime(0, t, 0.1); this.drone(0); }
 
   // the quadcopter's whine: two slightly detuned motor tones, `near` 0..1, `pan` -1..1, `effort` 0..1
   drone(near, pan = 0, effort = 0) {
@@ -181,7 +204,14 @@ export class Audio {
       case 'crash': this.noiseHit(0.6, 0.8, 500); this.hit(110, 0.4, 0.4, 'sawtooth', 0.3); break;
       case 'trick': this.hit(660, 0.1, 0.15, 'square'); setTimeout(() => this.hit(990, 0.14, 0.13, 'square'), 70); break;
       case 'super': this.hit(220, 0.9, 0.3, 'sawtooth', 4); this.noiseHit(0.8, 0.4, 2000, 'bandpass'); break;
-      case 'pad': this.hit(440, 0.3, 0.2, 'triangle', 2); break;
+      case 'pad': this.noiseHit(0.1, 0.25, 2500, 'bandpass'); break;
+      case 'pad-full': this.hit(1760, 0.18, 0.2, 'triangle'); break;
+      case 'pad-end': {   // let go: a whoosh and a rising zap, as big as the charge was
+        const k = e.charge;
+        this.noiseHit(0.25 + k * 0.45, 0.15 + k * 0.45, 900 + k * 2200, 'bandpass');
+        this.hit(220 + k * 440, 0.18 + k * 0.3, 0.08 + k * 0.16, 'sawtooth', 2.5);
+        break;
+      }
       case 'perfect': this.hit(1320, 0.12, 0.15, 'triangle'); break;
       case 'rail-on': this.hit(1800, 0.08, 0.15, 'square'); break;
       case 'bump': this.noiseHit(0.12, 0.4, 600); break;

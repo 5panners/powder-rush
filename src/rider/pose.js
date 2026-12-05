@@ -13,7 +13,7 @@ const base = () => ({
   board: [0, 0, 0], roll: 0, pitch: 0, yaw: 0,
   handR: [0.2, -0.36, 0.27], handL: [0.12, -0.39, -0.29], poleR: [-0.7, -0.3, 0.65], poleL: [-0.7, -0.3, -0.65],
   kneeR: [1, 0, 0.28], kneeL: [1, 0, -0.2], nod: 0.1, grabR: 0, grabL: 0,
-  gpR: [0.14, 0.035, 0.05], gpL: [0.14, 0.035, -0.05],
+  gpR: [0.14, 0.035, 0.05], gpL: [0.14, 0.035, -0.05], shake: 0,
 });
 
 const arms = (p, r, l, pr, pl) => { p.handR = r; p.handL = l; if (pr) p.poleR = pr; if (pl) p.poleL = pl; };
@@ -45,15 +45,31 @@ function grabPose(p, g, tweak, t) {
   p.handR = [p.handR[0], p.handR[1] + Math.sin(t * 7) * 0.012, p.handR[2]];
 }
 
-// ---- the winner's celebrations ----
-export const CELEBRATIONS = ['Trophy lift', 'One-hand hops', 'Air guitar', 'Plant and pump'];
+// ---- how riders take their finishing place ----
+export const CELEBRATIONS = ['Trophy lift', 'One-hand hops', 'Air guitar', 'Plant and pump', 'Knees and V',   // winner
+  'Double fist pump', 'Wave to the crowd', 'Clap overhead',                                                  // podium
+  'Shrug', 'Hands on hips', 'Catching breath',                                                               // mid pack
+  'Head in hands', 'Slumped on the snow', 'Punch the snow', 'Why me'];                                       // near the back
+const MOODS = { win: [0, 1, 2, 3, 4], podium: [5, 6, 7], mid: [8, 9, 10], lost: [11, 12, 13, 14] };
+export const moodOf = (kind) => Object.keys(MOODS).find((m) => MOODS[m].includes(kind));
+// last place is always a disappointment, and so are the last two once that is off the podium
+export function finishMood(place, riders) {
+  if (place === 1) return 'win';
+  if (place === riders || (place > 3 && place >= riders - 1)) return 'lost';
+  return place <= 3 ? 'podium' : 'mid';
+}
+// which animation (counted from 1): it follows from the place and time, so everyone sees the same one
+export function pickCelebration(place, riders, time) {
+  const list = MOODS[finishMood(place, riders)];
+  return 1 + list[(Math.floor((time || 0) * 100) + place) % list.length];
+}
 export const UNSTRAP = 0.75;      // seconds spent bending down to the bindings before the board comes off
 
-// kind: 0.., t: seconds since the celebration began. Returns the pose, with `hop` (how far the boots
-// are off the snow). Board offsets and rotations are in the stance frame; gp are grip points on the board
+// kind: 0.., t: seconds since the celebration began. Returns the pose, with where the boots go: `hop`
+// (how far off the snow), `footX` (forward of the body) and `footZ` (half the stance). Board offsets and rotations are in the stance frame; gp are grip points on the board
 export function celebratePose(kind, t) {
   const p = base();
-  p.hop = 0;
+  p.hop = 0; p.footX = 0; p.footZ = 0.23;
   p.kneeR = [1, 0, 0.35]; p.kneeL = [1, 0, -0.35];
   if (t < UNSTRAP) { // reach down for the board
     const k = Math.min(1, t / 0.45);
@@ -83,18 +99,78 @@ export function celebratePose(kind, t) {
     p.grabR = 1; p.gpR = [0, 0, 0.42]; p.poleR = [-0.2, -0.8, 0.7];
     p.grabL = 0.85; p.gpL = [-0.05, -0.04 + strum * 0.09, -0.12]; p.poleL = [-0.7, -0.2, -0.8];
     p.kneeR = [1, 0, 0.55]; p.kneeL = [1, 0, -0.55];
-  } else { // board planted on its tail beside them, a hand on its tip, fist pumping
+  } else if (kind === 3) { // board planted on its tail beside them, a hand on its tip, fist pumping
     const pump = Math.max(0, Math.sin(u * 6.5));
     p.hip = [-0.02, 0.92, 0.04]; p.side = 0.07; p.bend = -0.08; p.twist = -0.12; p.nod = -0.15;
     p.board = [0.06, 0.8, 0.5]; p.pitch = -Math.PI / 2; p.roll = -Math.PI / 2;
     p.grabR = 1; p.gpR = [0, 0, 0.74]; p.poleR = [-0.4, -0.5, 0.9];
     p.handL = [0.2, 0.02 + pump * 0.4, -0.2]; p.poleL = [-0.2, -0.8, -0.7];
+  } else if (kind === 6) { // board planted, a big slow wave to the stands
+    const wave = Math.sin(u * 5.5);
+    p.hip = [-0.02, 0.93, 0.04]; p.side = 0.05 - wave * 0.04; p.twist = -0.1; p.nod = -0.12; p.shake = Math.sin(u * 0.9) * 0.4;
+    p.board = [0.06, 0.8, 0.5]; p.pitch = -Math.PI / 2; p.roll = -Math.PI / 2;
+    p.grabR = 1; p.gpR = [0, 0, 0.74]; p.poleR = [-0.4, -0.5, 0.9];
+    p.handL = [0.08, 0.42, -0.22 + wave * 0.17]; p.poleL = [0, -0.4, -1];
+  } else { // both hands free: the board lies in the snow behind
+    p.board = [-0.58, 0.035, 0];
+    emptyHanded(p, kind, u);
   }
   return p;
 }
 
+// kneeling in the snow, shins folded back under the body
+function kneel(p) {
+  p.hip = [0, 0.52, 0]; p.footX = -0.38; p.footZ = 0.17; p.hop = -0.08;
+  p.kneeR = [1, -1, 0.15]; p.kneeL = [1, -1, -0.15];
+}
+
+function emptyHanded(p, kind, u) {
+  const both = (x, y, z, px, py, pz) => arms(p, [x, y, z], [x, y, -z], [px, py, pz], [px, py, -pz]);
+  if (kind === 4) { // down on the knees, back arched, arms thrown up in a V
+    const roar = Math.sin(u * 8) * 0.03;
+    kneel(p); p.bend = -0.34 + roar; p.nod = -0.45;
+    both(0.02, 0.42 + roar, 0.32, -0.2, -0.3, 1);
+  } else if (kind === 5) { // fists pumping, bouncing on the toes
+    const pump = Math.max(0, Math.sin(u * 7)), jump = Math.max(0, Math.sin(u * 7 + 0.5));
+    p.hop = jump * 0.09; p.hip = [-0.04, 0.84 + pump * 0.07 + p.hop, 0]; p.lean = 0.12 - pump * 0.1; p.bend = 0.2 - pump * 0.22; p.nod = 0.05 - pump * 0.25;
+    both(0.3 - pump * 0.1, -0.2 + pump * 0.26, 0.1, -0.3, -1, 0.5);
+  } else if (kind === 7) { // applauding the crowd with hands high
+    const clap = Math.abs(Math.sin(u * 7));
+    p.side = Math.sin(u * 1.4) * 0.06; p.nod = -0.2; p.shake = Math.sin(u * 0.9) * 0.45;
+    both(0.08, 0.47, -0.16 + clap * 0.2, 0, -0.2, 1);
+  } else if (kind === 8) { // a shrug: oh well
+    const beat = (u % 2.4) / 2.4, up = beat < 0.55 ? Math.sin((beat / 0.55) * Math.PI) : 0;
+    p.hip = [-0.02, 0.93, 0.05]; p.side = 0.06; p.bend = 0.02; p.nod = 0.08 - up * 0.2; p.shake = Math.sin(u * 1.3) * 0.25;
+    both(0.14 + up * 0.08, -0.4 + up * 0.22, 0.12 + up * 0.22, -0.8, -0.4, 0.6);
+  } else if (kind === 9) { // hands on hips, shaking the head
+    p.hip = [-0.02, 0.92, 0.06]; p.side = 0.08; p.bend = 0.05; p.nod = 0.18; p.shake = Math.sin(u * 4.2) * 0.5;
+    both(-0.01, -0.4, 0.03, -0.3, 0, 1);
+  } else if (kind === 10) { // doubled over, hands on knees, getting the breath back
+    const puff = Math.sin(u * 4.4);
+    p.hip = [-0.17, 0.82 + puff * 0.012, 0]; p.lean = 0.5; p.bend = 0.64 + puff * 0.07; p.nod = -0.05 - puff * 0.08; p.footZ = 0.27;
+    both(0.5, -0.23, 0.02, -0.2, 0.2, 1);
+  } else if (kind === 11) { // head in both hands
+    const rock = Math.sin(u * 1.8);
+    p.hip = [-0.08, 0.88, rock * 0.04]; p.lean = 0.14; p.bend = 0.36 + rock * 0.08; p.nod = 0.4; p.shake = Math.sin(u * 2.6) * 0.25;
+    both(0.13, 0.22, -0.09, 0.5, -0.6, 0.8);
+  } else if (kind === 12) { // sat down in the snow, knees up, head hanging
+    const sigh = Math.sin(u * 1.7);
+    p.hip = [-0.16, 0.2, 0]; p.footX = 0.44; p.footZ = 0.22; p.lean = 0.22; p.bend = 0.34 + sigh * 0.05; p.nod = 0.5; p.shake = Math.sin(u * 2.1) * 0.3;
+    p.kneeR = [0.2, 1, 0.3]; p.kneeL = [0.2, 1, -0.3];
+    both(0.4, -0.2, -0.02, -0.2, -1, 0.7);
+  } else if (kind === 13) { // on the knees, beating the snow with a fist
+    const beat = (u * 1.5) % 1, fist = beat < 0.7 ? Math.sin((beat / 0.7) * Math.PI * 0.5) : (1 - beat) / 0.3;
+    kneel(p); p.hip[1] = 0.46; p.lean = 0.4; p.bend = 1.05 - fist * 0.7; p.nod = 0.05;
+    p.handR = [0.54 - fist * 0.3, fist * 0.34, 0.04 + fist * 0.22]; p.poleR = [-0.4, -0.2, 1];
+    p.handL = [0.52, -0.02, 0.04]; p.poleL = [-0.2, 0, -1];
+  } else { // arms flung out at the sky, then everything sags
+    if (u % 4.2 < 1.8) { p.bend = -0.3; p.nod = -0.5; p.shake = Math.sin(u * 7) * 0.25; both(0.2, 0.08, 0.46, -0.3, -1, 0.3); }
+    else { p.hip = [-0.14, 0.76, 0]; p.lean = 0.34; p.bend = 0.68; p.nod = 0.55; both(0.45, -0.3, 0.0, -0.6, -0.2, 0.8); }
+  }
+}
+
 // s: { mode, crouch, edge (stance frame), grab, tweak, signature, press, boosting, tuck, speed, airT, spin, flipRate,
-//      landKick, idle, finished, charge, time }
+//      landKick, idle, finished, mood, charge, time }
 export function posePlan(s) {
   const p = base(), t = s.time, c = s.crouch, e = s.edge;
   const breathe = Math.sin(t * 2.1) * 0.012, sway = Math.sin(t * 1.3) * 0.02;
@@ -141,7 +217,11 @@ export function posePlan(s) {
   const ee = Math.abs(e);
   arms(p, [0.18 + ee * 0.18, -0.35 + ee * 0.14 + breathe, 0.28 + ee * 0.08], [0.1 + ee * 0.16, -0.39 + ee * 0.12 - breathe, -0.3 - ee * 0.06]);
 
-  if (s.finished) { // arms up
+  if (s.finished && (s.mood === 'mid' || s.mood === 'lost')) { // coasting in with nothing to cheer
+    const down = s.mood === 'lost' ? 1 : 0.4;
+    p.hip = [-0.05, 0.9, 0]; p.lean = 0.08 + down * 0.06; p.bend = 0.08 + down * 0.24; p.nod = down * 0.45;
+    arms(p, [0.14, -0.5, 0.08], [0.1, -0.5, -0.08]);
+  } else if (s.finished) { // arms up
     const pump = Math.sin(t * 9) * 0.06;
     p.hip = [-0.02, 0.93, 0]; p.lean = 0.0; p.bend = -0.12; p.nod = -0.2;
     arms(p, [0.08, 0.38 + pump, 0.3], [0.08, 0.38 - pump, -0.3], [-0.3, -0.4, 1], [-0.3, -0.4, -1]);

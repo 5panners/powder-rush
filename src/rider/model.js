@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { jacketTexture, armTexture, legTexture, fabricMaterial } from './gear.js';
 import { buildHead } from './head.js';
 import { Limb, Torso, solveIK } from './body.js';
-import { posePlan, blendPose, newPose, celebratePose, CELEBRATIONS, UNSTRAP } from './pose.js';
+import { posePlan, blendPose, newPose, celebratePose, CELEBRATIONS, moodOf, UNSTRAP } from './pose.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
@@ -203,7 +203,7 @@ export class RiderModel {
   update(st, dt) {
     this.time += dt;
     const p = this.p, v = this.v;
-    // winners climb off the board once they have all but stopped
+    // across the line, riders climb off the board once they have all but stopped
     const party = st.celebrate && st.mode === 'ground' && (this.celT > 0 || (st.speed || 0) < 3.5);
     this.celT = party ? this.celT + dt : 0;
     // root transform
@@ -238,17 +238,18 @@ export class RiderModel {
     const target = posePlan({
       mode: st.mode, crouch: p.crouch, edge: clamp(edge * (1 + 0.5 * carve), -1.3, 1.3) * facing, grab: st.mode === 'air' ? st.grab : -1, tweak: !!st.tweaking, signature: !!st.sigPose && st.mode === 'air',
       press: st.mode === 'ground' ? (st.press || 0) * facing : 0, boosting: st.boosting, tuck: st.tuck, speed, airT: this.airT, spin: (st.spinVel || 0), flipRate: this.flipRate,
-      landKick: this.landKick, idle: st.mode === 'ground' && speed < 1.5, finished: !!st.finished && st.mode === 'ground', charge: st.mode === 'ground' ? (st.charge || 0) : 0, time: this.time,
+      landKick: this.landKick, idle: st.mode === 'ground' && speed < 1.5, finished: !!st.finished && st.mode === 'ground', mood: st.celebrate ? moodOf(st.celebrate - 1) : null, charge: st.mode === 'ground' ? (st.charge || 0) : 0, time: this.time,
     });
     const cel = this.celT > 0 ? celebratePose((st.celebrate - 1) % CELEBRATIONS.length, this.celT) : null;
     const rate = st.mode === 'crash' ? 14 : cel ? (this.celT < UNSTRAP + 0.7 ? 9 : 22) : st.mode === 'air' ? 11 : 10;
-    const hop = cel ? cel.hop : 0; if (cel) delete cel.hop;
-    this.placeBoots(this.celT - UNSTRAP, hop, dt);
+    const boots = cel ? { hop: cel.hop, x: cel.footX, z: cel.footZ } : null;
+    if (cel) { delete cel.hop; delete cel.footX; delete cel.footZ; }
+    this.placeBoots(this.celT - UNSTRAP, boots, dt);
     this.solve(blendPose(this.pose, cel || target, 1 - Math.exp(-rate * dt)), st, dt, facing);
   }
 
   // strapped in, the boots ride on the board; off it, they stand on the snow (u: seconds since stepping off)
-  placeBoots(u, hop, dt) {
+  placeBoots(u, at, dt) {
     const off = u > 0;
     if (!off && !this.bootsOff) return;
     this.feet.forEach((foot, i) => {
@@ -260,9 +261,10 @@ export class RiderModel {
           this.stance.add(boot);
         }
         const k = 1 - Math.exp(-7 * dt);
-        boot.position.x += (0 - boot.position.x) * k; boot.position.z += (side * 0.23 - boot.position.z) * k;
+        boot.position.x += (at.x - boot.position.x) * k; boot.position.z += (side * at.z - boot.position.z) * k;
         boot.position.y += (-0.01 - boot.position.y) * k + 0;
-        boot.userData.lift = hop;
+        // hops follow the beat exactly; tucking the boots under to kneel eases in
+        boot.userData.lift = at.hop >= 0 ? at.hop : (boot.userData.lift || 0) + (at.hop - (boot.userData.lift || 0)) * k;
         boot.quaternion.slerp(tmpQ.setFromAxisAngle(UP, -side * 0.28), k);
       } else { boot.position.set(0, 0, 0); boot.quaternion.identity(); boot.userData.lift = 0; foot.add(boot); }
       boot.children[0].position.y = boot.userData.lift;
@@ -339,7 +341,7 @@ export class RiderModel {
     }
     v.look.applyAxisAngle(UP, -this.body.rotation.y - this.stance.rotation.y);
     v.look.applyQuaternion(tmpQ.copy(this.qc).invert());
-    const want = st.mode === 'crash' || st.portrait || this.celT > 0 ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
+    const want = this.celT > 0 ? P.shake : st.mode === 'crash' || st.portrait ? 0 : clamp(Math.atan2(-v.look.z, v.look.x), -1.3, 1.3);
     this.headYaw += (want - this.headYaw) * (1 - Math.exp(-7 * dt));
     // keep the head more upright than the chest
     this.head.quaternion.copy(this.qc).slerp(tmpQ.identity(), 0.55).multiply(tmpQ.setFromAxisAngle(UP, this.headYaw)).multiply(tmpQ.setFromAxisAngle(Z, -P.nod));

@@ -1,7 +1,7 @@
 // Chase camera: trails the rider's velocity, pulls back in the air, widens FOV with speed, kicks on Super Boost.
 import * as THREE from 'three';
 import { clamp, lerp, damp, dampAngle } from '../util/math.js';
-import { TUNNEL, nearestBore } from '../world/canyonLayout.js';
+import { TUNNEL, caveSolid, caveRoof, caveInward } from '../world/canyonLayout.js';
 
 export const CAM_MODES = ['chase', 'close', 'high', 'helmet'];
 
@@ -9,12 +9,22 @@ export const CAM_MODES = ['chase', 'close', 'high', 'helmet'];
 function keepInCanyon(track, p) {
   if (!track.canyon) return;
   const sd = track.sdAt(p.x, p.z);
-  // in the tunnel: stay inside the bore and under its roof
-  const bored = sd.s > TUNNEL.s0 - 1 && sd.s < TUNNEL.s1 + 1, c = bored ? nearestBore(sd.d) : 0;
-  if (bored) p.y = Math.min(p.y, track.yc(sd.s) + track.stepAt(sd.s) + TUNNEL.height - 0.7);
-  const lim = bored ? TUNNEL.half - 0.7 : Math.max(0.7, track.wallAt(sd.s) - 1.0), over = Math.abs(sd.d - c) - lim;
+  // in the caves: stay off the rock and under the roof
+  if (sd.s > TUNNEL.s0 - 1 && sd.s < TUNNEL.s1 + 1) {
+    let s = sd.s, d = sd.d;
+    for (let i = 0; i < 3; i++) {
+      const over = 0.9 - caveSolid(s, d);
+      if (over <= 0) break;
+      const [ns, nd] = caveInward(s, d), step = Math.min(1.2, over);
+      s += ns * step; d += nd * step;
+    }
+    if (s !== sd.s || d !== sd.d) { const from = track.pointSD(sd.s, sd.d), to = track.pointSD(s, d); p.x += to.x - from.x; p.z += to.z - from.z; }
+    p.y = Math.min(p.y, track.yc(s) + track.stepAt(s) + caveRoof(s, d) - 0.8);
+    return;
+  }
+  const lim = Math.max(0.7, track.wallAt(sd.s) - 1.0), over = Math.abs(sd.d) - lim;
   if (over <= 0) return;
-  const th = track.thetaAt(sd.s), side = Math.sign(sd.d - c);
+  const th = track.thetaAt(sd.s), side = Math.sign(sd.d);
   p.x -= Math.cos(th) * side * over; p.z += Math.sin(th) * side * over;
 }
 
