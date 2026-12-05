@@ -5,7 +5,7 @@ import { mulberry32, clamp, smoothstep, lerp, ridged } from '../util/math.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { boughTexture, treeGeometry, treeLowGeometry, thinned } from './props.js';
 import { MIST } from './atmosphere.js';
-import { GROVES, BOULDERS, POND, FALLS, ROAD, fallsOff, lane, TUNNEL, ADDED } from './canyonLayout.js';
+import { GROVES, BOULDERS, POND, FALLS, ROAD, fallsOff, lane, TUNNEL, ADDED, CHECKPOINTS } from './canyonLayout.js';
 import { buildRoad } from './road.js';
 import { buildTunnel } from './tunnel.js';
 import { buildFalls } from './waterfall.js';
@@ -374,6 +374,8 @@ function floorTrees(t, group, props, rand, perches) {
     p.set(pt.x, y - 0.35, pt.z); q.setFromAxisAngle(up, rand() * 6.28); sc.set(size, size, size);
     const key = `${Math.floor(s / 90)}:${Math.floor(rand() * 3)}`;
     if (thinned(seen++)) continue;
+    // the way into the first grove, just past checkpoint 1, is opened out: firs crowding the line come out
+    if (!rim && s > CHECKPOINTS[0] && s < CHECKPOINTS[0] + 75 && Math.abs(d - lane(s)) < 4.2) continue;
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(m.compose(p, q, sc).clone());
     if (!rim) props.colliderAt(pt.x, pt.z, 0.45 * size + 0.12);
